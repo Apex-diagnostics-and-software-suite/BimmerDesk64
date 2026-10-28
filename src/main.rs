@@ -84,6 +84,21 @@ enum Tool32SubTab {
     Api64Health,
 }
 
+fn launch_apex_link() {
+    let candidate_paths = [
+        r"C:\Users\Diagnos\Documents\GitHub\BMWApexSuite\rust\target\release\apex-link.exe",
+        r"C:\Users\Diagnos\Documents\GitHub\BMWApexSuite\rust\target\debug\apex-link.exe",
+        r"apex-link.exe",
+        r"C:\BMW\Apex\apex-link.exe",
+    ];
+    for p in &candidate_paths {
+        if std::path::Path::new(p).exists() {
+            let _ = std::process::Command::new(p).spawn();
+            return;
+        }
+    }
+}
+
 struct ApexEdiabasStudioApp {
     active_tab: StudioTab,
     global_chassis_filter: String,
@@ -1360,6 +1375,9 @@ impl ApexEdiabasStudioApp {
                                         ui.label(RichText::new("🌐 BMW ICOM A2 Interface (EDIABAS REMOTE over TCP)").strong().color(Color32::WHITE).size(13.0));
                                         status_badge(ui, "ICOM REMOTE ACTIVE", COLOR_SUCCESS);
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("⚙️ Open Apex Link (Full INI Config)").clicked() {
+                                                launch_apex_link();
+                                            }
                                             if ui.small_button("Switch to STD:OBD (USB K+DCAN)").clicked() {
                                                 match api64::set_ediabas_interface("STD:OBD") {
                                                     Ok(msg) => {
@@ -1416,6 +1434,9 @@ impl ApexEdiabasStudioApp {
                                         ui.label(RichText::new(format!("🔌 Active Interface: {}", self.api64_health.interface_type)).strong().size(13.0));
                                         status_badge(ui, "USB K+DCAN", COLOR_ACCENT);
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.button("⚙️ Open Apex Link (Full INI Config)").clicked() {
+                                                launch_apex_link();
+                                            }
                                             if ui.button("👉 Switch to REMOTE (ICOM A2 @ 192.168.68.41:6801)").clicked() {
                                                 match api64::set_ediabas_interface("REMOTE") {
                                                     Ok(msg) => {
