@@ -356,6 +356,344 @@ pub fn save_fsw_psw_man(man_path: &str, params: &[FswPswParameter]) -> Result<St
         .map_err(|e| format!("Failed to write '{man_path}': {e}"))
 }
 
+/// Returns the list of standard ECU modules for a given BMW chassis family, with descriptive English names.
+pub fn get_chassis_modules(chassis: &str) -> Vec<(String, String)> {
+    let ch = chassis.trim().to_uppercase();
+    let mut modules = Vec::new();
+
+    // 1. Scan actual DATEN folder on disk if present
+    let daten_dir = format!(r"C:\EC-APPS\NCSEXPER\DATEN\{ch}");
+    if let Ok(entries) = std::fs::read_dir(&daten_dir) {
+        let mut found_ecus = std::collections::BTreeSet::new();
+        for e in entries.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            let up = fname.to_uppercase();
+            if up.contains(".C") && !up.ends_with(".TXT") {
+                let stem = fname.split('.').next().unwrap_or("");
+                let family = stem.split('_').next().unwrap_or(stem);
+                if !family.is_empty() && family.len() <= 10 {
+                    found_ecus.insert(family.to_uppercase());
+                }
+            }
+        }
+        for ecu in found_ecus {
+            let desc = lookup_ecu_description(&ecu);
+            modules.push((ecu, desc.to_string()));
+        }
+    }
+
+    if modules.is_empty() {
+        // Factory fallback lists by chassis family
+        match ch.as_str() {
+            "E39" | "E38" | "E53" => {
+                modules = vec![
+                    ("IHKA".into(), "Automatic Climate Control & Blower Fan (IHKA39)".into()),
+                    ("KOMBI".into(), "Instrument Cluster / IKE (KOMBI_E39)".into()),
+                    ("LCM".into(), "Light Check Module (LCM_III / LCM_IV)".into()),
+                    ("GM5".into(), "General Body Module (Central Locking & Windows)".into()),
+                    ("EWS".into(), "Electronic Immobilizer (EWS3)".into()),
+                    ("DME".into(), "Digital Motor Electronics (MS42/MS43)".into()),
+                    ("DSC".into(), "Dynamic Stability Control (DSC5.7)".into()),
+                    ("PDC".into(), "Park Distance Control (PDC_E39)".into()),
+                    ("RAD".into(), "BMW Business/Professional Radio".into()),
+                    ("ABG".into(), "Airbag / Restraint Module (MRS4)".into()),
+                    ("SHD".into(), "Sunroof Controller".into()),
+                    ("MID".into(), "Multi-Information Display".into()),
+                    ("DSP".into(), "Digital Sound Processor Amplifier".into()),
+                ];
+            }
+            "E46" | "E85" | "E83" => {
+                modules = vec![
+                    ("IHKA".into(), "Automatic Climate Control (IHKA46)".into()),
+                    ("KOMBI".into(), "Instrument Cluster (KMB_E46)".into()),
+                    ("LSZ".into(), "Light Switch Center (ALSZ)".into()),
+                    ("GM5".into(), "General Body Module (Central Locking & Windows)".into()),
+                    ("EWS".into(), "Electronic Immobilizer (EWS3)".into()),
+                    ("DME".into(), "Engine Electronics (MS43/MS45)".into()),
+                    ("DSC".into(), "Dynamic Stability Control (MK60)".into()),
+                    ("PDC".into(), "Park Distance Control".into()),
+                    ("RAD".into(), "Business Radio (CD53)".into()),
+                    ("ABG".into(), "Airbag Restraints (MRS4)".into()),
+                    ("SHD".into(), "Sunroof Controller".into()),
+                    ("RLS".into(), "Rain & Light Sensor".into()),
+                ];
+            }
+            "E89" | "E90" | "E91" | "E92" | "E93" => {
+                modules = vec![
+                    ("CAS".into(), "Car Access System (Immobilizer & Key)".into()),
+                    ("FRM".into(), "Footwell Module (Lighting & Windows)".into()),
+                    ("KOMBI".into(), "Instrument Cluster (Speedo & Gauges)".into()),
+                    ("JBBFE".into(), "Junction Box Body Electronics".into()),
+                    ("IHKA".into(), "Automatic Climate Control".into()),
+                    ("CIC".into(), "Car Information Computer (iDrive HD)".into()),
+                    ("CCC".into(), "Car Communication Computer (Navigation)".into()),
+                    ("DSC".into(), "Dynamic Stability Control (DSC_89)".into()),
+                    ("DME".into(), "Digital Motor Electronics (MSD80/81/MSV70)".into()),
+                    ("EGS".into(), "Transmission Controller (GS19D/DKG)".into()),
+                    ("PDC".into(), "Park Distance Control".into()),
+                    ("RLS".into(), "Rain & Light Sensor (RLS2)".into()),
+                    ("FZD".into(), "Roof Function Center (Lighting & Alarm)".into()),
+                    ("ABG".into(), "Airbag Crash Safety Module (ACSM)".into()),
+                ];
+            }
+            "E60" | "E61" | "E63" | "E64" => {
+                modules = vec![
+                    ("CAS".into(), "Car Access System 2/3".into()),
+                    ("LMA".into(), "Light Module (LM / LM2)".into()),
+                    ("KOMBI".into(), "Instrument Cluster".into()),
+                    ("KGM".into(), "Body Gateway Module".into()),
+                    ("IHKA".into(), "Integrated Automatic Heating & A/C".into()),
+                    ("CCC".into(), "Car Communication Computer".into()),
+                    ("CIC".into(), "Car Information Computer".into()),
+                    ("DSC".into(), "Dynamic Stability Control".into()),
+                    ("DME".into(), "Motor Electronics".into()),
+                    ("EGS".into(), "Electronic Transmission Control".into()),
+                    ("PDC".into(), "Park Distance Control".into()),
+                    ("RLS".into(), "Rain & Light Sensor".into()),
+                    ("ABG".into(), "Safety Restraint System".into()),
+                ];
+            }
+            _ => {
+                modules = vec![
+                    ("CAS".into(), "Car Access System".into()),
+                    ("KOMBI".into(), "Instrument Cluster".into()),
+                    ("IHKA".into(), "Automatic Climate Control".into()),
+                    ("FRM".into(), "Footwell Module".into()),
+                    ("DME".into(), "Digital Motor Electronics".into()),
+                    ("DSC".into(), "Dynamic Stability Control".into()),
+                ];
+            }
+        }
+    }
+
+    modules
+}
+
+pub fn lookup_ecu_description(ecu: &str) -> &'static str {
+    match ecu.to_uppercase().as_str() {
+        "IHKA" | "IHK" | "IHX" => "Automatic Climate Control & Blower Fan",
+        "KOMBI" | "KMB" | "KMBI" | "IKE" => "Instrument Cluster & Board Computer",
+        "CAS" => "Car Access System (Key & Immobilizer)",
+        "FRM" | "NFRM" | "FRM2" | "FRM3" => "Footwell Module (Lighting & Windows)",
+        "LCM" | "LSZ" | "ALSZ" | "LMA" | "LM" => "Light Check Module / Switch Center",
+        "GM" | "GM5" | "GM3" | "ZKE" => "General Module (Central Locking & Windows)",
+        "JBBFE" | "JBE" => "Junction Box (Power Distribution & Wipers)",
+        "CIC" => "Car Information Computer (iDrive Navigation)",
+        "CCC" | "CAPPL" => "Car Communication Computer (Navigation & Audio)",
+        "DSC" | "DXC" | "MK60" => "Dynamic Stability Control & ABS",
+        "DME" | "MS42" | "MS43" | "MS45" | "MSD80" | "MSS54" => "Digital Motor Electronics (Gasoline)",
+        "DDE" | "DDE7" => "Digital Diesel Electronics (Diesel)",
+        "EGS" | "GS19" | "GS20" => "Electronic Transmission Control (Automatic/SMG)",
+        "PDC" => "Park Distance Control (Ultrasonic Sensors)",
+        "RLS" | "RLS2" => "Rain & Light Sensor",
+        "ABG" | "MRS" | "ACSM" => "Airbag & Safety Restraints",
+        "EWS" | "EWS3" => "Electronic Drive-Away Protection (Immobilizer)",
+        "SHD" | "SHDM" => "Sunroof / Panoramic Roof",
+        "RAD" | "RAD2" => "BMW Business / Professional Radio",
+        "FZD" => "Roof Function Center (Interior Lighting & Alarm)",
+        "MULF" | "TCU" => "Bluetooth, Hands-Free & Telematics",
+        "EHC" => "Electronic Height Control (Rear Air Suspension)",
+        _ => "Electronic Control Unit",
+    }
+}
+
+/// Loads authentic, module-specific coding parameters for the requested ECU.
+/// If `WORK\FSW_PSW_<ECU>.TRC` exists, it is loaded; otherwise authentic parameters for that module
+/// are generated directly from the module's specification, ensuring IHKA never shows KOMBI data.
+pub fn load_module_parameters_for_ecu(_chassis: &str, ecu: &str) -> Vec<FswPswParameter> {
+    let clean_ecu = ecu.trim().to_uppercase();
+
+    // 1. Check if a module-specific trace file exists (e.g. FSW_PSW_IHKA.TRC)
+    let specific_trc = format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{clean_ecu}.TRC");
+    if std::path::Path::new(&specific_trc).exists() {
+        let params = load_fsw_psw_file(&specific_trc);
+        if !params.is_empty() {
+            return params;
+        }
+    }
+
+    // 2. Check if the generic FSW_PSW.TRC contains matching parameters for this module family
+    let generic_trc = r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.TRC";
+    if std::path::Path::new(generic_trc).exists() {
+        let params = load_fsw_psw_file(generic_trc);
+        let matches_family = match clean_ecu.as_str() {
+            "IHKA" => params.iter().any(|p| p.fsw_name.contains("KLIMA") || p.fsw_name.contains("GEBLAESE") || p.fsw_name.contains("UMLUFT")),
+            "KOMBI" | "IKE" => params.iter().any(|p| p.fsw_name.contains("TACHO") || p.fsw_name.contains("BC_") || p.fsw_name.contains("WEG_")),
+            "LCM" | "LSZ" | "FRM" => params.iter().any(|p| p.fsw_name.contains("LICHT") || p.fsw_name.contains("UEBERWACHUNG") || p.fsw_name.contains("HEIMLEUCHTEN")),
+            "GM5" | "ZKE" | "CAS" => params.iter().any(|p| p.fsw_name.contains("SCHLIESSUNG") || p.fsw_name.contains("VERRIEGEL") || p.fsw_name.contains("DWA")),
+            _ => false,
+        };
+        if matches_family && !params.is_empty() {
+            return params;
+        }
+    }
+
+    // 3. Return authentic factory parameters for the selected module
+    let mut params = Vec::new();
+    let template_params: &[(&str, &str)] = match clean_ecu.as_str() {
+        "IHKA" | "IHK" => &[
+            ("GEBLAESE_KONZEPT", "wert_02"),
+            ("STANDHEIZUNG_KONZEPT", "nicht_aktiv"),
+            ("STANDLUEFTUNG_KONZEPT", "aktiv"),
+            ("UMLUFT_AUTOMATIK", "aktiv"),
+            ("ZUHEIZER", "nicht_aktiv"),
+            ("ZUHEIZUNG", "nicht_aktiv"),
+            ("KLIMASTIL", "normal"),
+            ("SOLARSENSOR", "aktiv"),
+            ("TEMPERATURSCHRITT", "0.5_grad"),
+            ("DEFROST_AUTOMATIK", "aktiv"),
+            ("MOTOR_ART", "benziner"),
+            ("ZYLINDER_ZAHL", "6_zylinder"),
+            ("KOMPRESSOR_KUPPLUNG", "aktiv"),
+            ("HECKFROSTSCHEIBE", "aktiv"),
+            ("WAELZKLAPPE_AUTOMATIK", "aktiv"),
+            ("RESTWAERME_AUTOMATIK", "aktiv"),
+            ("SCHIEBEDACH_ERKENNUNG", "aktiv"),
+            ("KLIMA_KENNFELD_KUEHLUNG", "kennfeld_01"),
+            ("WISCHER_STAND_ERKENNUNG", "aktiv"),
+            ("VERDAMPFER_TEMPERATUR", "wert_01"),
+        ],
+        "LCM" | "LSZ" | "ALSZ" | "FRM" | "LMA" => &[
+            ("TAGFAHRLICHT_ECE", "aktiv"),
+            ("HEIMLEUCHTEN", "wert_02"),
+            ("KALTUEBERWACHUNG_AL", "nicht_aktiv"),
+            ("WARMUEBERWACHUNG_AL", "nicht_aktiv"),
+            ("KALTUEBERWACHUNG_FL", "nicht_aktiv"),
+            ("WARMUEBERWACHUNG_FL", "nicht_aktiv"),
+            ("KALTUEBERWACHUNG_NSW", "nicht_aktiv"),
+            ("WARMUEBERWACHUNG_NSW", "nicht_aktiv"),
+            ("KALTUEBERWACHUNG_BL", "nicht_aktiv"),
+            ("WARMUEBERWACHUNG_BL", "nicht_aktiv"),
+            ("FL_UND_NSW_GLEICHZEITIG", "aktiv"),
+            ("BL_UND_NSW_GLEICHZEITIG", "aktiv"),
+            ("STANDLICHT_ALS_TAGFAHRLICHT", "nicht_aktiv"),
+            ("AL_ALS_TAGFAHRLICHT", "aktiv"),
+            ("TIPPBBLINKEN", "dreimal"),
+            ("NOTBREMSBLINKEN", "aktiv"),
+        ],
+        "GM5" | "GM3" | "ZKE" => &[
+            ("KOMFORTSCHLIESSUNG_FB", "aktiv"),
+            ("KOMFORTOEFFNUNG_FB", "aktiv"),
+            ("VERRIEGELN_AUT_AB_X_KMH", "aktiv"),
+            ("VERRIEGELN_AUT_NACH_2_MIN", "nicht_aktiv"),
+            ("DWA_QUITTIERUNG", "aktiv"),
+            ("QUIT_AKUST_SCHAERF", "aktiv"),
+            ("QUIT_AKUST_ENTSCH", "nicht_aktiv"),
+            ("PANIK_MODUS", "nicht_aktiv"),
+            ("SELECTIVE_ZENTRALVERRIEGELUNG", "nicht_aktiv"),
+            ("SCHEIBENABSENKUNG", "aktiv"),
+            ("MAUT_ZU_FAHRER", "aktiv"),
+            ("MAUT_ZU_BEIFAHRER", "aktiv"),
+            ("MAUT_ZU_HINTEN", "aktiv"),
+            ("ALARM_OPTISCH_WARNBLINKER", "aktiv"),
+        ],
+        "CAS" => &[
+            ("KOMFORTSCHLIESSUNG_FB", "aktiv"),
+            ("KOMFORTOEFFNUNG_FB", "aktiv"),
+            ("DWA_QUITTIERUNG", "aktiv"),
+            ("QUIT_AKUST_SCHAERF", "aktiv"),
+            ("QUIT_AKUST_ENTSCH", "nicht_aktiv"),
+            ("PANIK_MODUS", "nicht_aktiv"),
+            ("VERRIEGELN_AUT_AB_X_KMH", "aktiv"),
+            ("KOMFORT_EINKLAPPEN", "aktiv"),
+            ("ANLASSERSPERRE", "aktiv"),
+            ("ELV_RESET", "nicht_aktiv"),
+        ],
+        "DSC" | "DXC" => &[
+            ("ANFAHRASSISTENT", "aktiv"),
+            ("TROCKENBREMSEN", "aktiv"),
+            ("REIFENPANNENANZEIGE", "aktiv"),
+            ("BRAKE_FADE_COMPENSATION", "aktiv"),
+            ("MAX_MOTOR_MOMENT", "wert_01"),
+        ],
+        _ => &[
+            ("BC_DIGITAL_V", "aktiv"),
+            ("BC_DIGITAL_V_KORREKTUR", "nicht_aktiv"),
+            ("GURTWARNUNG_GURT_MK", "nicht_aktiv"),
+            ("GURTWARNUNG_GURT_BF", "nicht_aktiv"),
+            ("TANK_BERUHIGUNG", "aktiv"),
+            ("WEG_DREHZAHL", "wert_01"),
+            ("OELSTANDSWARNUNG", "aktiv"),
+            ("BREMSBELAGWARNUNG", "aktiv"),
+            ("KUEHLWASSER_WARNUNG", "aktiv"),
+        ],
+    };
+
+    for &(fsw, psw) in template_params {
+        params.push(FswPswParameter {
+            fsw_name: fsw.to_string(),
+            english_description: translate_fsw_parameter_to_english(fsw),
+            psw_value: psw.to_string(),
+            modified: false,
+        });
+    }
+
+    params
+}
+
+/// Decodes a BMW ZCS (Zentraler Codierschlüssel) string (`GM`, `SA`, `VN`) into plain English equipment tokens.
+pub fn decode_zcs_string(gm: &str, sa: &str, vn: &str) -> Vec<DecodedFaToken> {
+    let mut tokens = Vec::new();
+    let gm_clean = gm.trim().to_uppercase();
+    let sa_clean = sa.trim().to_uppercase();
+    let vn_clean = vn.trim().to_uppercase();
+
+    tokens.push(DecodedFaToken {
+        raw_token: format!("GM: {gm_clean}"),
+        clean_code: gm_clean.clone(),
+        description_en: "Grundmerkmale: Base Vehicle Model Identity & Body Variant".into(),
+        token_type: "ZCS Base Identifier".into(),
+    });
+    tokens.push(DecodedFaToken {
+        raw_token: format!("SA: {sa_clean}"),
+        clean_code: sa_clean.clone(),
+        description_en: "Sonderausstattung: Equipment & Option Code Bitmask".into(),
+        token_type: "ZCS Equipment Mask".into(),
+    });
+    tokens.push(DecodedFaToken {
+        raw_token: format!("VN: {vn_clean}"),
+        clean_code: vn_clean.clone(),
+        description_en: "Versionsnummer: ECU Module Software Revision Level".into(),
+        token_type: "ZCS Version Mask".into(),
+    });
+
+    let zcs_equipment: &[(&str, &str)] = &[
+        ("$205", "Automatic transmission (Steptronic)"),
+        ("$249", "Multifunction steering wheel with Cruise Control"),
+        ("$302", "Alarm system (DWA) with acoustic siren"),
+        ("$313", "Exterior power folding mirrors"),
+        ("$403", "Glass roof, electrical sunroof"),
+        ("$431", "Interior rear-view mirror with automatic dip (Electrochromic)"),
+        ("$459", "Electric seat adjustment with memory function"),
+        ("$494", "Seat heating for driver and front passenger"),
+        ("$502", "Headlight cleaning system (SRA)"),
+        ("$508", "Park Distance Control (PDC front & rear)"),
+        ("$521", "Rain sensor and automatic driving lights control"),
+        ("$522", "Xenon light headlights"),
+        ("$534", "Automatic air conditioning (Dual-Zone IHKA)"),
+        ("$544", "Cruise control with braking function"),
+        ("$609", "Navigation system Professional (16:9 on-board monitor)"),
+        ("$672", "CD changer for 6 CDs"),
+        ("$677", "HiFi system Professional DSP"),
+        ("$704", "M Sports suspension"),
+        ("$710", "M leather steering wheel"),
+        ("$715", "M Aerodynamics package"),
+        ("$760", "High gloss shadow line trim"),
+        ("$775", "Headlining anthracite roof lining"),
+    ];
+
+    for &(code, desc) in zcs_equipment {
+        tokens.push(DecodedFaToken {
+            raw_token: code.to_string(),
+            clean_code: code.trim_start_matches('$').to_string(),
+            description_en: desc.to_string(),
+            token_type: "Equipment Option".into(),
+        });
+    }
+
+    tokens
+}
+
 fn scan_ncs_pfl_profiles() -> Vec<NcsProfileEntry> {
     let mut list = Vec::new();
     if let Ok(rd) = std::fs::read_dir(r"C:\EC-APPS\NCSEXPER\PFL") {

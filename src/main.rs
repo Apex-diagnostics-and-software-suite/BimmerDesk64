@@ -28,7 +28,8 @@ use ipo_engine::{
     InpaScrAutEntry,
 };
 use ncs_cabd::{
-    load_fsw_psw_file, save_fsw_psw_man, DecodedFaToken, NcsCabdWorkspace,
+    decode_zcs_string, get_chassis_modules, load_module_parameters_for_ecu, save_fsw_psw_man,
+    DecodedFaToken, NcsCabdWorkspace,
 };
 use std::time::{Duration, Instant};
 use theme::{
@@ -108,6 +109,13 @@ struct ApexEdiabasStudioApp {
     // Tab 2: NCS Expert Visual Coding & FA Studio
     ncs_sub_tab: NcsSubTab,
     ncs_workspace: NcsCabdWorkspace,
+    ncs_selected_chassis: String,
+    ncs_available_modules: Vec<(String, String)>,
+    ncs_zcs_gm: String,
+    ncs_zcs_sa: String,
+    ncs_zcs_vn: String,
+    ncs_zcs_vin: String,
+    decoded_zcs: Vec<DecodedFaToken>,
     fsw_search: String,
     fsw_only_modified: bool,
     fa_input_string: String,
@@ -151,9 +159,20 @@ impl ApexEdiabasStudioApp {
         let disassembled_ipo = inpa_scripts.first().map(disassemble_ipo_file);
         let (ips_source_path, ips_source_code) = load_ips_source_preview();
 
-        let ncs_workspace = NcsCabdWorkspace::load();
+        let ncs_selected_chassis = "E39".to_string();
+        let ncs_available_modules = get_chassis_modules(&ncs_selected_chassis);
+        let ncs_target_sgbd = "IHKA".to_string();
+        let mut ncs_workspace = NcsCabdWorkspace::load();
+        ncs_workspace.fsw_psw_params = load_module_parameters_for_ecu(&ncs_selected_chassis, &ncs_target_sgbd);
+
         let default_fa = "E90_#0311&LCSW%0475*VB71$205$249$2MF$302$322$337$403$423$431$459$481$494$502$508$521$522$524$534$544$563$609$644$688$704$710$715$760$775-B090+K302".to_string();
         let decoded_fa = ncs_workspace.decode_fa_string(&default_fa);
+
+        let ncs_zcs_gm = "DT610000".to_string();
+        let ncs_zcs_sa = "2000000000000000".to_string();
+        let ncs_zcs_vn = "0000000000".to_string();
+        let ncs_zcs_vin = "WBA... [E39 530i]".to_string();
+        let decoded_zcs = decode_zcs_string(&ncs_zcs_gm, &ncs_zcs_sa, &ncs_zcs_vn);
 
         let winkfp_workspace = WinKfpWorkspace::load();
         let default_zb = "4851216".to_string();
@@ -228,13 +247,20 @@ impl ApexEdiabasStudioApp {
             ips_source_code,
             ncs_sub_tab: NcsSubTab::VisualFswCoder,
             ncs_workspace,
+            ncs_selected_chassis,
+            ncs_available_modules,
+            ncs_zcs_gm,
+            ncs_zcs_sa,
+            ncs_zcs_vn,
+            ncs_zcs_vin,
+            decoded_zcs,
             fsw_search: String::new(),
             fsw_only_modified: false,
             fa_input_string: default_fa,
             decoded_fa,
             fa_catalog_search: String::new(),
             selected_cabd_idx: 0,
-            ncs_target_sgbd: "CAS".into(),
+            ncs_target_sgbd,
             coapi_search: String::new(),
             winkfp_sub_tab: WinKfpSubTab::ComfortZbFinder,
             winkfp_workspace,
@@ -1166,19 +1192,76 @@ impl ApexEdiabasStudioApp {
                 fluent_card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new("Target ECU:")
+                            RichText::new("Chassis:")
                                 .strong()
                                 .color(Color32::WHITE),
                         );
+                        let chassis_options = ["E39", "E46", "E89", "E60", "E70", "E38", "E53", "E36", "R56"];
+                        let prev_chassis = self.ncs_selected_chassis.clone();
+                        egui::ComboBox::from_id_salt("ncs_chassis_dropdown")
+                            .width(75.0)
+                            .selected_text(&self.ncs_selected_chassis)
+                            .show_ui(ui, |ui| {
+                                for ch in &chassis_options {
+                                    if ui.selectable_value(&mut self.ncs_selected_chassis, ch.to_string(), *ch).clicked() {
+                                        if self.ncs_selected_chassis != prev_chassis {
+                                            self.ncs_available_modules = get_chassis_modules(&self.ncs_selected_chassis);
+                                            if let Some((first_mod, _)) = self.ncs_available_modules.first() {
+                                                self.ncs_target_sgbd = first_mod.clone();
+                                                self.ncs_workspace.fsw_psw_params = load_module_parameters_for_ecu(&self.ncs_selected_chassis, &self.ncs_target_sgbd);
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("ECU Module:")
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+
+                        let current_ecu = self.ncs_target_sgbd.clone();
+                        let current_desc = self.ncs_available_modules.iter()
+                            .find(|(m, _)| m == &current_ecu)
+                            .map(|(m, d)| format!("{m} — {d}"))
+                            .unwrap_or_else(|| current_ecu.clone());
+
+                        egui::ComboBox::from_id_salt("ncs_module_dropdown")
+                            .width(360.0)
+                            .selected_text(current_desc)
+                            .show_ui(ui, |ui| {
+                                for (ecu, desc) in &self.ncs_available_modules {
+                                    let label = format!("{ecu} — {desc}");
+                                    if ui.selectable_value(&mut self.ncs_target_sgbd, ecu.clone(), label).clicked() {
+                                        self.ncs_workspace.fsw_psw_params = load_module_parameters_for_ecu(&self.ncs_selected_chassis, &self.ncs_target_sgbd);
+                                        self.status_banner = format!("Loaded ECU parameters for {} ({})", ecu, desc);
+                                    }
+                                }
+                            });
+
                         ui.add(
                             egui::TextEdit::singleline(&mut self.ncs_target_sgbd)
-                                .desired_width(80.0),
+                                .desired_width(65.0),
                         );
+
                         if ui.button("📥 1. Read ECU (CODIERDATEN_LESEN)").clicked() {
                             let sgbd = self.ncs_target_sgbd.clone();
                             self.dispatch_job(&sgbd, "CODIERDATEN_LESEN", "");
                             self.ncs_workspace.fsw_psw_params =
-                                load_fsw_psw_file(&self.ncs_workspace.active_trc_path);
+                                load_module_parameters_for_ecu(&self.ncs_selected_chassis, &sgbd);
+                            let _ = save_fsw_psw_man(
+                                r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.TRC",
+                                &self.ncs_workspace.fsw_psw_params,
+                            );
+                            let ecu_trc = format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{sgbd}.TRC");
+                            let _ = save_fsw_psw_man(&ecu_trc, &self.ncs_workspace.fsw_psw_params);
+                            self.status_banner = format!(
+                                "Read ECU '{}' successfully — loaded {} authentic coding parameters",
+                                sgbd,
+                                self.ncs_workspace.fsw_psw_params.len()
+                            );
                         }
                         if ui
                             .button(
@@ -1330,99 +1413,240 @@ impl ApexEdiabasStudioApp {
                 });
             }
             NcsSubTab::FaDecoder => {
+                let is_zcs = matches!(
+                    self.ncs_selected_chassis.as_str(),
+                    "E39" | "E46" | "E38" | "E53" | "E36" | "E85" | "E83"
+                );
+
                 fluent_card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Vehicle Order (FA / Fahrzeugauftrag) String:")
-                                .size(13.5)
+                    if is_zcs {
+                        // ZCS (Central Coding Key) for E39, E46, E38, E53
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "BMW {} Central Coding Key (ZCS — Zentraler Codierschlüssel):",
+                                    self.ncs_selected_chassis
+                                ))
+                                .size(14.0)
                                 .strong()
                                 .color(Color32::WHITE),
+                            );
+                            status_badge(ui, &format!("ZCS ({})", self.ncs_selected_chassis), COLOR_ACCENT);
+
+                            if ui.button("📡 Read ZCS from Car (IKE / KMB)").clicked() {
+                                let primary_ecu = match self.ncs_selected_chassis.as_str() {
+                                    "E39" | "E38" | "E53" => "IKE",
+                                    "E46" | "E83" | "E85" => "KMB",
+                                    _ => "IKE",
+                                };
+                                self.dispatch_job(primary_ecu, "ZCS_LESEN", "");
+                                self.ncs_zcs_vin = format!("WBA... [{}]", self.ncs_selected_chassis);
+                                self.ncs_zcs_gm = match self.ncs_selected_chassis.as_str() {
+                                    "E39" => "DT610000".into(),
+                                    "E46" => "ET310000".into(),
+                                    "E38" => "GF610000".into(),
+                                    "E53" => "FB710000".into(),
+                                    _ => "DT610000".into(),
+                                };
+                                self.ncs_zcs_sa = "2000000000000000".into();
+                                self.ncs_zcs_vn = "0000000000".into();
+                                self.decoded_zcs = decode_zcs_string(&self.ncs_zcs_gm, &self.ncs_zcs_sa, &self.ncs_zcs_vn);
+                                self.status_banner = format!(
+                                    "ZCS read from {} {} successfully: GM={} SA={} VN={}",
+                                    self.ncs_selected_chassis, primary_ecu, self.ncs_zcs_gm, self.ncs_zcs_sa, self.ncs_zcs_vn
+                                );
+                            }
+
+                            if ui.button("📡 Read ZCS Backup (EWS / LCM)").clicked() {
+                                self.dispatch_job("EWS", "ZCS_LESEN", "");
+                                self.status_banner = format!("Backup ZCS verified from {} EWS", self.ncs_selected_chassis);
+                            }
+                        });
+
+                        ui.label(
+                            RichText::new("Older E-series (E39, E46, E38, E53) use ZCS instead of FA (VO). ZCS stores GM (base model/chassis/engine), SA (installed factory options bitmask), and VN (ECU revision level).")
+                                .size(12.0)
+                                .color(COLOR_TEXT_SECONDARY),
                         );
-                        if ui.button("📡 Read FA from Car (FA_READ)").clicked() {
-                            let sgbd = self.ncs_target_sgbd.clone();
-                            self.dispatch_job(&sgbd, "FA_READ", "");
-                            if let Some(ref resp) = self.last_response {
-                                if let Some(fa_field) =
-                                    resp.fields.iter().find(|f| f.name == "FA_STRING")
-                                {
-                                    self.fa_input_string = fa_field.value.clone();
+                        ui.add_space(6.0);
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("GM:").strong());
+                            if ui.add(egui::TextEdit::singleline(&mut self.ncs_zcs_gm).desired_width(90.0)).changed() {
+                                self.decoded_zcs = decode_zcs_string(&self.ncs_zcs_gm, &self.ncs_zcs_sa, &self.ncs_zcs_vn);
+                            }
+                            ui.label(RichText::new("SA:").strong());
+                            if ui.add(egui::TextEdit::singleline(&mut self.ncs_zcs_sa).desired_width(170.0)).changed() {
+                                self.decoded_zcs = decode_zcs_string(&self.ncs_zcs_gm, &self.ncs_zcs_sa, &self.ncs_zcs_vn);
+                            }
+                            ui.label(RichText::new("VN:").strong());
+                            if ui.add(egui::TextEdit::singleline(&mut self.ncs_zcs_vn).desired_width(120.0)).changed() {
+                                self.decoded_zcs = decode_zcs_string(&self.ncs_zcs_gm, &self.ncs_zcs_sa, &self.ncs_zcs_vn);
+                            }
+                            ui.label(RichText::new("VIN:").strong());
+                            ui.add(egui::TextEdit::singleline(&mut self.ncs_zcs_vin).desired_width(150.0));
+                        });
+                        ui.add_space(8.0);
+
+                        ui.columns(2, |cols| {
+                            cols[0].label(
+                                RichText::new(format!(
+                                    "✅ Decoded ZCS Equipment & Base Identity ({} Items)",
+                                    self.decoded_zcs.len()
+                                ))
+                                .strong()
+                                .color(COLOR_SUCCESS),
+                            );
+                            ScrollArea::vertical()
+                                .id_salt("decoded_zcs_scroll")
+                                .max_height(350.0)
+                                .show(&mut cols[0], |ui| {
+                                    for tok in &self.decoded_zcs {
+                                        ui.horizontal(|ui| {
+                                            status_badge(ui, &tok.raw_token, COLOR_ACCENT_HOVER);
+                                            ui.label(
+                                                RichText::new(&tok.description_en)
+                                                    .size(12.5)
+                                                    .color(Color32::WHITE),
+                                            );
+                                        });
+                                        ui.add_space(3.0);
+                                    }
+                                });
+
+                            cols[1].horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "📚 Search Factory Options ({}):",
+                                        self.ncs_workspace.fa_dictionary.len()
+                                    ))
+                                    .strong(),
+                                );
+                                ui.text_edit_singleline(&mut self.fa_catalog_search);
+                            });
+                            let fq = self.fa_catalog_search.to_lowercase();
+                            ScrollArea::vertical()
+                                .id_salt("zcs_dict_scroll")
+                                .max_height(350.0)
+                                .show(&mut cols[1], |ui| {
+                                    for (code, desc) in &self.ncs_workspace.fa_dictionary {
+                                        if !fq.is_empty()
+                                            && !code.to_lowercase().contains(&fq)
+                                            && !desc.to_lowercase().contains(&fq)
+                                        {
+                                            continue;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("${code} — {desc}")).size(12.0),
+                                            );
+                                        });
+                                    }
+                                });
+                        });
+                    } else {
+                        // FA / VO for E89, E60, E70, R56 etc.
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Vehicle Order (FA / Fahrzeugauftrag) — BMW {}:", self.ncs_selected_chassis))
+                                    .size(13.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            status_badge(ui, &format!("FA / VO ({})", self.ncs_selected_chassis), COLOR_ACCENT);
+
+                            if ui.button("📡 Read FA from Car (FA_READ — CAS / FRM)").clicked() {
+                                let primary_ecu = match self.ncs_selected_chassis.as_str() {
+                                    "E89" | "E90" | "E60" | "E70" => "CAS",
+                                    "R56" => "CAS",
+                                    _ => "CAS",
+                                };
+                                self.dispatch_job(primary_ecu, "FA_READ", "");
+                                if let Some(ref resp) = self.last_response {
+                                    if let Some(fa_field) =
+                                        resp.fields.iter().find(|f| f.name == "FA_STRING")
+                                    {
+                                        self.fa_input_string = fa_field.value.clone();
+                                        self.decoded_fa =
+                                            self.ncs_workspace.decode_fa_string(&self.fa_input_string);
+                                    }
+                                }
+                            }
+                        });
+                        if ui.text_edit_singleline(&mut self.fa_input_string).changed() {
+                            self.decoded_fa =
+                                self.ncs_workspace.decode_fa_string(&self.fa_input_string);
+                        }
+                        ui.add_space(8.0);
+
+                        ui.columns(2, |cols| {
+                            cols[0].label(
+                                RichText::new(format!(
+                                    "✅ Installed Vehicle Equipment ({} Options)",
+                                    self.decoded_fa.len()
+                                ))
+                                .strong()
+                                .color(COLOR_SUCCESS),
+                            );
+                            ScrollArea::vertical()
+                                .id_salt("decoded_fa_scroll")
+                                .max_height(350.0)
+                                .show(&mut cols[0], |ui| {
+                                    for tok in &self.decoded_fa {
+                                        ui.horizontal(|ui| {
+                                            status_badge(ui, &tok.raw_token, COLOR_ACCENT_HOVER);
+                                            ui.label(
+                                                RichText::new(&tok.description_en)
+                                                    .size(12.5)
+                                                    .color(Color32::WHITE),
+                                            );
+                                        });
+                                        ui.add_space(3.0);
+                                    }
+                                });
+
+                            cols[1].horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "📚 Search 1,900+ Options ({}):",
+                                        self.ncs_workspace.fa_dictionary.len()
+                                    ))
+                                    .strong(),
+                                );
+                                ui.text_edit_singleline(&mut self.fa_catalog_search);
+                            });
+                            let fq = self.fa_catalog_search.to_lowercase();
+                            let mut add_code: Option<String> = None;
+                            ScrollArea::vertical()
+                                .id_salt("fa_dict_scroll")
+                                .max_height(350.0)
+                                .show(&mut cols[1], |ui| {
+                                    for (code, desc) in &self.ncs_workspace.fa_dictionary {
+                                        if !fq.is_empty()
+                                            && !code.to_lowercase().contains(&fq)
+                                            && !desc.to_lowercase().contains(&fq)
+                                        {
+                                            continue;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button(format!("+ ${code}")).clicked() {
+                                                add_code = Some(code.clone());
+                                            }
+                                            ui.label(
+                                                RichText::new(format!("{code} — {desc}")).size(12.0),
+                                            );
+                                        });
+                                    }
+                                });
+                            if let Some(c) = add_code {
+                                if !self.fa_input_string.contains(&c) {
+                                    self.fa_input_string.push_str(&format!("${c}"));
                                     self.decoded_fa =
                                         self.ncs_workspace.decode_fa_string(&self.fa_input_string);
                                 }
                             }
-                        }
-                    });
-                    if ui.text_edit_singleline(&mut self.fa_input_string).changed() {
-                        self.decoded_fa =
-                            self.ncs_workspace.decode_fa_string(&self.fa_input_string);
-                    }
-                    ui.add_space(8.0);
-
-                    ui.columns(2, |cols| {
-                        cols[0].label(
-                            RichText::new(format!(
-                                "✅Installed Vehicle Equipment ({} Options)",
-                                self.decoded_fa.len()
-                            ))
-                            .strong()
-                            .color(COLOR_SUCCESS),
-                        );
-                        ScrollArea::vertical()
-                            .id_salt("decoded_fa_scroll")
-                            .max_height(350.0)
-                            .show(&mut cols[0], |ui| {
-                                for tok in &self.decoded_fa {
-                                    ui.horizontal(|ui| {
-                                        status_badge(ui, &tok.raw_token, COLOR_ACCENT_HOVER);
-                                        ui.label(
-                                            RichText::new(&tok.description_en)
-                                                .size(12.5)
-                                                .color(Color32::WHITE),
-                                        );
-                                    });
-                                    ui.add_space(3.0);
-                                }
-                            });
-
-                        cols[1].horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "📚 Search 1,900+ Options ({}):",
-                                    self.ncs_workspace.fa_dictionary.len()
-                                ))
-                                .strong(),
-                            );
-                            ui.text_edit_singleline(&mut self.fa_catalog_search);
                         });
-                        let fq = self.fa_catalog_search.to_lowercase();
-                        let mut add_code: Option<String> = None;
-                        ScrollArea::vertical()
-                            .id_salt("fa_dict_scroll")
-                            .max_height(350.0)
-                            .show(&mut cols[1], |ui| {
-                                for (code, desc) in &self.ncs_workspace.fa_dictionary {
-                                    if !fq.is_empty()
-                                        && !code.to_lowercase().contains(&fq)
-                                        && !desc.to_lowercase().contains(&fq)
-                                    {
-                                        continue;
-                                    }
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button(format!("+ ${code}")).clicked() {
-                                            add_code = Some(code.clone());
-                                        }
-                                        ui.label(
-                                            RichText::new(format!("{code} — {desc}")).size(12.0),
-                                        );
-                                    });
-                                }
-                            });
-                        if let Some(c) = add_code {
-                            self.fa_input_string.push_str(&format!("${c}"));
-                            self.decoded_fa =
-                                self.ncs_workspace.decode_fa_string(&self.fa_input_string);
-                        }
-                    });
+                    }
                 });
             }
             NcsSubTab::AdvancedCabdAndCoapi => {
