@@ -290,8 +290,12 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
     let start = Instant::now();
     let timestamp = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
 
+    crate::debug_log::log_event("EDIABAS_REQ", &format!("SGBD: {clean_sgbd} | Job: {job} | Args: '{args}'"));
+
     if force_simulation {
-        return build_simulated_response(clean_sgbd, job, args, 18, timestamp);
+        let sim = build_simulated_response(clean_sgbd, job, args, 18, timestamp);
+        crate::debug_log::log_event("EDIABAS_RES", &format!("SGBD: {clean_sgbd} | Job: {job} | Status: OK (FORCE SIMULATION) | Fields: {}", sim.fields.len()));
+        return sim;
     }
 
     let cfg_ediabas = crate::paths_config::BimmerDeskPaths::global().ediabas_dir;
@@ -342,6 +346,9 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
         type ApiResultNameFn = unsafe extern "system" fn(u32, *mut i8, u16, u16) -> i32;
         type ApiResultTextFn =
             unsafe extern "system" fn(u32, *mut i8, *const i8, u16, *const i8) -> i32;
+        type ApiResultRealFn = unsafe extern "system" fn(u32, *mut f64, *const i8, u16) -> i32;
+        type ApiResultIntFn = unsafe extern "system" fn(u32, *mut i32, *const i8, u16) -> i32;
+        type ApiResultDWordFn = unsafe extern "system" fn(u32, *mut u32, *const i8, u16) -> i32;
         type ApiResultVarFn = unsafe extern "system" fn(u32, *mut i8) -> i32;
         type ApiErrorCodeFn = unsafe extern "system" fn(u32) -> i32;
         type ApiErrorTextFn = unsafe extern "system" fn(u32, *mut i8, i32);
@@ -358,6 +365,12 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
             lib.get(b"__apiResultName");
         let api_result_text: Result<libloading::Symbol<ApiResultTextFn>, _> =
             lib.get(b"__apiResultText");
+        let api_result_real: Result<libloading::Symbol<ApiResultRealFn>, _> =
+            lib.get(b"__apiResultReal");
+        let api_result_int: Result<libloading::Symbol<ApiResultIntFn>, _> =
+            lib.get(b"__apiResultInt");
+        let api_result_dword: Result<libloading::Symbol<ApiResultDWordFn>, _> =
+            lib.get(b"__apiResultDWord");
         let api_result_var: Result<libloading::Symbol<ApiResultVarFn>, _> =
             lib.get(b"__apiResultVar");
         let api_error_code: Result<libloading::Symbol<ApiErrorCodeFn>, _> =
@@ -378,7 +391,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
         };
 
         let mut handle: u32 = 0;
-        if init_fn(&mut handle) == APIFALSE {
+        let _rc = init_fn(&mut handle);
+        if handle == 0 {
             return build_simulated_response(
                 clean_sgbd,
                 job,
@@ -454,7 +468,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                                 if !rname.is_empty() {
                                     let c_rname = CString::new(rname.clone()).unwrap_or_default();
                                     let mut rtext_buf = vec![0i8; 1024];
-                                    let val = if text_fn(
+                                    let mut val = String::new();
+                                    if text_fn(
                                         handle,
                                         rtext_buf.as_mut_ptr(),
                                         c_rname.as_ptr(),
@@ -462,12 +477,40 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                                         empty_fmt.as_ptr(),
                                     ) != APIFALSE
                                     {
-                                        CStr::from_ptr(rtext_buf.as_ptr())
+                                        val = CStr::from_ptr(rtext_buf.as_ptr())
                                             .to_string_lossy()
-                                            .into_owned()
-                                    } else {
-                                        "<binary/numeric>".into()
-                                    };
+                                            .into_owned();
+                                    }
+
+                                    // If text returned empty, try numeric/real/int extraction
+                                    if val.trim().is_empty() {
+                                        if let Ok(real_fn) = &api_result_real {
+                                            let mut r_val = 0.0f64;
+                                            if real_fn(handle, &mut r_val, c_rname.as_ptr(), s) == APIFALSE {
+                                                val = format!("{r_val:.2}");
+                                            }
+                                        }
+                                    }
+                                    if val.trim().is_empty() {
+                                        if let Ok(int_fn) = &api_result_int {
+                                            let mut i_val = 0i32;
+                                            if int_fn(handle, &mut i_val, c_rname.as_ptr(), s) == APIFALSE {
+                                                val = format!("{i_val}");
+                                            }
+                                        }
+                                    }
+                                    if val.trim().is_empty() {
+                                        if let Ok(dword_fn) = &api_result_dword {
+                                            let mut dw_val = 0u32;
+                                            if dword_fn(handle, &mut dw_val, c_rname.as_ptr(), s) == APIFALSE {
+                                                val = format!("{dw_val}");
+                                            }
+                                        }
+                                    }
+                                    if val.trim().is_empty() {
+                                        val = "-".into();
+                                    }
+
                                     let unit = infer_unit_from_name(&rname, &val);
                                     fields.push(ApiResultField {
                                         set_index: s as i16,
@@ -488,7 +531,9 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
             end_fn(handle);
 
             if fields.is_empty() {
-                return build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp);
+                let sim = build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp);
+                crate::debug_log::log_event("EDIABAS_RES", &format!("SGBD: {clean_sgbd} | Job: {job} | Status: OK (SIMULATED EMPTY FIELDS) | Fields: {}", sim.fields.len()));
+                return sim;
             }
 
             let job_status = fields
@@ -496,6 +541,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                 .find(|f| f.name.eq_ignore_ascii_case("JOB_STATUS"))
                 .map(|f| f.value.clone())
                 .unwrap_or_else(|| "OKAY".into());
+
+            crate::debug_log::log_event("EDIABAS_RES", &format!("SGBD: {clean_sgbd} | Job: {job} | Status: {job_status} | Fields: {} | Duration: {}ms", fields.len(), duration_ms));
 
             ApiJobResponse {
                 sgbd: clean_sgbd.to_string(),

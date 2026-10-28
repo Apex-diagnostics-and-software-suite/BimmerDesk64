@@ -10,6 +10,7 @@
 //! Powered directly by 64-bit `C:\EDIABAS\BIN\api64.dll`.
 
 mod api64;
+pub mod debug_log;
 mod factory_tools;
 mod ipo_engine;
 mod ncs_cabd;
@@ -89,6 +90,18 @@ struct ApexEdiabasStudioApp {
     force_simulation: bool,
     status_banner: String,
     show_bottom_results_drawer: bool,
+    show_about_modal: bool,
+
+    // Live Gauges Telemetry Engine
+    live_gauges_polling: bool,
+    live_gauges_last_poll: Instant,
+    live_rpm: f32,
+    live_coolant: f32,
+    live_oil_temp: f32,
+    live_batt_volt: f32,
+    live_throttle: f32,
+    live_speed: f32,
+    live_iat: f32,
 
     // api64.dll health & execution history
     api64_health: Api64HealthReport,
@@ -217,6 +230,7 @@ impl ApexEdiabasStudioApp {
 
         let ecu_functions_xml = load_ecu_functions_xml_sample(6);
         let factory_tools = discover_factory_tools();
+        crate::debug_log::init_debug_logging();
 
         // Use instant simulation on startup so the UI opens immediately without blocking on OBD timeouts.
         let initial_resp = execute_api64_job("DME", "IDENT", "", true);
@@ -233,6 +247,16 @@ impl ApexEdiabasStudioApp {
                 prg_files.len()
             ),
             show_bottom_results_drawer: false,
+            show_about_modal: false,
+            live_gauges_polling: false,
+            live_gauges_last_poll: Instant::now(),
+            live_rpm: 0.0,
+            live_coolant: 0.0,
+            live_oil_temp: 0.0,
+            live_batt_volt: 12.4,
+            live_throttle: 0.0,
+            live_speed: 0.0,
+            live_iat: 20.0,
             api64_health,
             last_response: Some(initial_resp.clone()),
             job_history: vec![initial_resp],
@@ -305,6 +329,87 @@ impl ApexEdiabasStudioApp {
         }
     }
 
+    fn poll_live_gauges(&mut self) {
+        if !self.live_gauges_polling {
+            return;
+        }
+        if self.live_gauges_last_poll.elapsed() < Duration::from_millis(180) {
+            return;
+        }
+        self.live_gauges_last_poll = Instant::now();
+
+        if self.force_simulation {
+            let t = self.live_gauges_last_poll.elapsed().as_secs_f32() + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000) as f32 / 1000.0;
+            let phase = (t * 0.5).sin();
+            self.live_rpm = if phase > 0.0 { 750.0 + phase * 4200.0 } else { 740.0 + (t * 4.0).sin() * 20.0 };
+            self.live_coolant = 89.0 + (t * 0.1).sin() * 3.0;
+            self.live_batt_volt = 13.9 + (t * 0.3).sin() * 0.3;
+            self.live_throttle = ((t * 0.5).sin().max(0.0) * 85.0).max(2.0);
+            self.live_speed = ((t * 0.2).sin().max(0.0) * 110.0).max(0.0);
+            self.live_oil_temp = 94.0 + (t * 0.05).sin() * 4.0;
+            return;
+        }
+
+        let sgbd = match self.global_chassis_filter.as_str() {
+            "E36" | "E39" => "ms410ds3",
+            "E46" | "E53" | "E85" => "ms430ds0",
+            "E60" | "E90" | "E87" => "msd80",
+            _ => "ms410ds3",
+        };
+
+        let candidate_jobs: &[&str] = match sgbd {
+            "ms410ds3" => &[
+                "STATUS_MOTORDREHZAHL",
+                "STATUS_MOTORTEMPERATUR",
+                "STATUS_UBATT",
+                "STATUS_DKP_VOLT",
+                "STATUS_AN_LUFTTEMPERATUR",
+                "STATUS_GESCHWINDIGKEIT",
+            ],
+            "ms430ds0" => &[
+                "STATUS_MESSWERTEBLOCK",
+                "STATUS_MOTORDREHZAHL",
+                "STATUS_MOTORTEMPERATUR",
+                "STATUS_UBATT",
+            ],
+            _ => &[
+                "STATUS_MESSWERTBLOCK_1",
+                "STATUS_ANALOG",
+                "STATUS_MOTORDREHZAHL",
+            ],
+        };
+
+        for job in candidate_jobs {
+            let resp = execute_api64_job(sgbd, job, "", self.force_simulation);
+            if resp.status == "OKAY" {
+                for f in &resp.fields {
+                    let name = f.name.to_uppercase();
+                    if let Ok(num) = f.value.parse::<f32>() {
+                        if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
+                            self.live_rpm = num;
+                        } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") {
+                            self.live_coolant = num;
+                        } else if name.contains("UBATT") || name.contains("SPANNUNG") || name.contains("VOLT") {
+                            self.live_batt_volt = num;
+                        } else if name.contains("DKP") || name.contains("DK_WINKEL") || name.contains("TPS") {
+                            self.live_throttle = num;
+                        } else if name.contains("AN_LUFT") || name.contains("IAT") {
+                            self.live_iat = num;
+                        } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") {
+                            self.live_speed = num;
+                        } else if name.contains("OEL") || name.contains("OIL") {
+                            self.live_oil_temp = num;
+                        }
+                    }
+                }
+                self.last_response = Some(resp.clone());
+                if resp.fields.len() > 5 {
+                    break;
+                }
+            }
+        }
+    }
+
     fn export_last_response_json(&mut self) {
         let Some(ref resp) = self.last_response else {
             return;
@@ -352,6 +457,12 @@ impl ApexEdiabasStudioApp {
 impl eframe::App for ApexEdiabasStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_fluent_theme(ctx);
+
+        // Handle live telemetry polling
+        self.poll_live_gauges();
+        if self.live_gauges_polling {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
 
         // Handle Tool32 cyclic polling if active
         if self.cyclic_polling {
@@ -500,7 +611,134 @@ impl eframe::App for ApexEdiabasStudioApp {
                     .size(11.0)
                     .color(COLOR_TEXT_MUTED),
                 );
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if ui
+                    .button(
+                        RichText::new("ℹ About & Diagnostics")
+                            .color(COLOR_TEXT_SECONDARY)
+                            .size(12.0),
+                    )
+                    .clicked()
+                {
+                    self.show_about_modal = true;
+                }
             });
+
+        // About BimmerDesk 64 Modal Window
+        if self.show_about_modal {
+            egui::Window::new("About BimmerDesk 64")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.add_space(4.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("⚡").size(34.0).color(COLOR_ACCENT_HOVER));
+                        ui.label(
+                            RichText::new("BimmerDesk 64")
+                                .size(18.0)
+                                .strong()
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new("v1.1.0 • Unified 64-Bit EDIABAS Workshop Studio")
+                                .size(12.0)
+                                .color(COLOR_ACCENT_HOVER),
+                        );
+                        ui.label(
+                            RichText::new("Direct api64.dll Engine")
+                                .size(12.0)
+                                .color(COLOR_TEXT_MUTED),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Architecture:").color(COLOR_TEXT_MUTED).size(11.5));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("100% Native 64-Bit Rust + eframe/egui")
+                                    .color(COLOR_TEXT_PRIMARY)
+                                    .size(11.5),
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("EDIABAS API:").color(COLOR_TEXT_MUTED).size(11.5));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Native C:\\EDIABAS\\BIN\\api64.dll")
+                                    .color(COLOR_SUCCESS)
+                                    .size(11.5),
+                            );
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    ui.label(
+                        RichText::new("DIAGNOSTIC & AUDIT LOGGING")
+                            .size(10.5)
+                            .strong()
+                            .color(COLOR_TEXT_MUTED),
+                    );
+                    let mut debug_enabled = crate::debug_log::is_debug_logging();
+                    if ui
+                        .checkbox(
+                            &mut debug_enabled,
+                            RichText::new("🐞 Enable Debug Logging (UI Events & EDIABAS Calls)")
+                                .size(11.5)
+                                .strong(),
+                        )
+                        .changed()
+                    {
+                        crate::debug_log::set_debug_logging(debug_enabled);
+                    }
+
+                    if debug_enabled {
+                        let log_path = crate::debug_log::get_log_file_path();
+                        let sz = crate::debug_log::get_log_size_bytes();
+                        ui.label(
+                            RichText::new(format!(
+                                "● Logging Active: {} ({:.1} KB)",
+                                log_path.display(),
+                                sz as f64 / 1024.0
+                            ))
+                            .size(10.0)
+                            .color(COLOR_SUCCESS),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button(RichText::new("📂 Open Log File").size(11.0)).clicked() {
+                                crate::debug_log::open_log_file();
+                            }
+                            if ui.button(RichText::new("🧹 Clear Log").size(11.0)).clicked() {
+                                crate::debug_log::clear_log();
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new("○ Inactive — Zero log files written to disk.")
+                                .size(10.5)
+                                .color(COLOR_TEXT_MUTED),
+                        );
+                    }
+
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        if ui.button(RichText::new("Close").size(12.0)).clicked() {
+                            self.show_about_modal = false;
+                        }
+                    });
+                });
+        }
 
         // Bottom Status Bar + Optional Expandable Raw Results Drawer
         egui::TopBottomPanel::bottom("avalonia_status_bar")
@@ -1060,15 +1298,48 @@ impl ApexEdiabasStudioApp {
                         }
                     }
                     InpaSubTab::LiveGauges => {
+                        let target_sgbd = match self.global_chassis_filter.as_str() {
+                            "E36" | "E39" => "ms410ds3 (M52 Engine)",
+                            "E46" | "E53" | "E85" => "ms430ds0 (M54 Engine)",
+                            "E60" | "E90" | "E87" => "msd80 (N54/N53 Engine)",
+                            _ => "ms410ds3 (E39 / Classic E-Series)",
+                        };
+
                         ui.horizontal(|ui| {
+                            let stream_btn_text = if self.live_gauges_polling {
+                                "⏹ Stop Live Polling"
+                            } else {
+                                "▶ Start Live Telemetry Stream"
+                            };
+                            let stream_btn_col = if self.live_gauges_polling {
+                                COLOR_DANGER
+                            } else {
+                                COLOR_SUCCESS
+                            };
+
                             if ui
-                                .button(RichText::new("🔄 Poll Live Gauges (STATUS_LESEN)").strong())
+                                .add(egui::Button::new(RichText::new(stream_btn_text).color(Color32::WHITE).strong()).fill(stream_btn_col))
                                 .clicked()
                             {
-                                job_to_run = Some("STATUS_LESEN".into());
+                                self.live_gauges_polling = !self.live_gauges_polling;
+                                crate::debug_log::log_event(
+                                    "UI_BTN",
+                                    &format!("Live gauges stream toggled: polling={}", self.live_gauges_polling),
+                                );
                             }
+
+                            if ui.button(RichText::new("🔄 Single-Shot Poll").strong()).clicked() {
+                                self.poll_live_gauges();
+                            }
+
+                            if self.live_gauges_polling {
+                                status_badge(ui, "● STREAMING (180ms)", COLOR_SUCCESS);
+                            } else {
+                                status_badge(ui, "○ STANDBY", COLOR_TEXT_MUTED);
+                            }
+
                             ui.label(
-                                RichText::new("Real-time sensor telemetry bars")
+                                RichText::new(format!("🚗 Target ECU: {target_sgbd}"))
                                     .size(11.5)
                                     .color(COLOR_TEXT_SECONDARY),
                             );
@@ -1076,12 +1347,15 @@ impl ApexEdiabasStudioApp {
                         ui.add_space(10.0);
 
                         let gauges = [
-                            ("Engine Speed (RPM)", 748.0_f32, 7000.0_f32, "1/min", COLOR_ACCENT),
-                            ("Coolant Temperature", 92.5, 130.0, "°C", COLOR_SUCCESS),
-                            ("Engine Oil Temperature", 98.0, 150.0, "°C", COLOR_SUCCESS),
-                            ("Battery Voltage (KL30)", 14.18, 16.0, "V", COLOR_ACCENT_HOVER),
-                            ("High-Voltage SOC (BEV/PHEV)", 84.5, 100.0, "%", COLOR_SUCCESS),
+                            ("Engine Speed (RPM)", self.live_rpm, 7000.0_f32, "1/min", COLOR_ACCENT),
+                            ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", COLOR_SUCCESS),
+                            ("Engine Oil Temperature", self.live_oil_temp, 150.0_f32, "°C", COLOR_SUCCESS),
+                            ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", COLOR_ACCENT_HOVER),
+                            ("Throttle Angle / Potentiometer", self.live_throttle, 100.0_f32, "%", COLOR_WARNING),
+                            ("Road Speed", self.live_speed, 260.0_f32, "km/h", COLOR_ACCENT),
+                            ("Intake Air Temperature (IAT)", self.live_iat, 80.0_f32, "°C", COLOR_TEXT_SECONDARY),
                         ];
+
                         for (title, val, max_v, unit, col) in gauges {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(title).strong().color(Color32::WHITE));
@@ -1092,6 +1366,7 @@ impl ApexEdiabasStudioApp {
                                             RichText::new(format!("{val:.1} {unit}"))
                                                 .monospace()
                                                 .strong()
+                                                .size(13.0)
                                                 .color(col),
                                         );
                                     },
@@ -1103,6 +1378,37 @@ impl ApexEdiabasStudioApp {
                                     .desired_height(10.0),
                             );
                             ui.add_space(6.0);
+                        }
+
+                        // Recent raw telemetry values card
+                        if let Some(ref resp) = self.last_response {
+                            if !resp.fields.is_empty() {
+                                ui.add_space(10.0);
+                                fluent_card(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("📊 Live Diagnostics Telemetry Stream ({} :: {})", resp.sgbd, resp.job)).strong().size(13.0));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            status_badge(ui, &format!("{} fields", resp.fields.len()), COLOR_ACCENT);
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                    ScrollArea::vertical()
+                                        .id_salt("live_gauges_stream_fields")
+                                        .max_height(160.0)
+                                        .show(ui, |ui| {
+                                            for f in &resp.fields {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new(&f.name).monospace().color(COLOR_TEXT_SECONDARY).size(11.0));
+                                                    ui.label(RichText::new(&f.english_label).color(COLOR_TEXT_MUTED).size(11.0));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(format!("{} {}", f.value, if f.unit == "-" { "" } else { &f.unit })).strong().monospace().color(Color32::WHITE).size(11.5));
+                                                    });
+                                                });
+                                                ui.separator();
+                                            }
+                                        });
+                                });
+                            }
                         }
                     }
                     InpaSubTab::ScriptInspector => {
