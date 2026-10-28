@@ -109,6 +109,11 @@ struct ApexEdiabasStudioApp {
     results_drawer_height: f32,
     results_filter_text: String,
 
+    // ICOM Network Configuration
+    icom_ip_input: String,
+    icom_port_input: String,
+    icom_ping_status: Option<Result<u64, String>>,
+
     // api64.dll health & execution history
     api64_health: Api64HealthReport,
     last_response: Option<ApiJobResponse>,
@@ -267,6 +272,9 @@ impl ApexEdiabasStudioApp {
             live_iat: 20.0,
             results_drawer_height: 360.0,
             results_filter_text: String::new(),
+            icom_ip_input: api64_health.remote_host.clone(),
+            icom_port_input: api64_health.remote_port.to_string(),
+            icom_ping_status: None,
             api64_health,
             last_response: Some(initial_resp.clone()),
             job_history: vec![initial_resp],
@@ -279,7 +287,11 @@ impl ApexEdiabasStudioApp {
             inpa_custom_args: String::new(),
             ips_source_path,
             ips_source_code,
-            ncs_sub_tab: NcsSubTab::VisualFswCoder,
+            ncs_sub_tab: if matches!(ncs_selected_chassis.as_str(), "E39" | "E46" | "E38" | "E53" | "E36") {
+                NcsSubTab::FaDecoder
+            } else {
+                NcsSubTab::VisualFswCoder
+            },
             ncs_workspace,
             ncs_selected_chassis,
             ncs_available_modules,
@@ -339,12 +351,14 @@ impl ApexEdiabasStudioApp {
         }
     }
 
-    fn poll_live_gauges(&mut self) {
-        if !self.live_gauges_polling {
-            return;
-        }
-        if self.live_gauges_last_poll.elapsed() < Duration::from_millis(150) {
-            return;
+    fn poll_live_gauges(&mut self, is_single_shot: bool) {
+        if !is_single_shot {
+            if !self.live_gauges_polling {
+                return;
+            }
+            if self.live_gauges_last_poll.elapsed() < Duration::from_millis(150) {
+                return;
+            }
         }
         self.live_gauges_last_poll = Instant::now();
 
@@ -373,11 +387,31 @@ impl ApexEdiabasStudioApp {
                 "STATUS_AN_LUFTTEMPERATUR",
                 "STATUS_GESCHWINDIGKEIT",
             ],
+            "ms420ds0" => &[
+                "STATUS_MOTORDREHZAHL",
+                "STATUS_MOTORTEMPERATUR",
+                "STATUS_UBATT",
+                "STATUS_DK_WINKEL",
+                "STATUS_AN_LUFTTEMPERATUR",
+                "STATUS_GESCHWINDIGKEIT",
+            ],
             "ms430ds0" => &[
                 "STATUS_MESSWERTEBLOCK",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
+            ],
+            "d50m57" => &[
+                "STATUS_MOTORDREHZAHL",
+                "STATUS_KUEHLMITTELTEMPERATUR",
+                "STATUS_BATTERIESPANNUNG",
+                "STATUS_FAHRGESCHWINDIGKEIT",
+            ],
+            "me72" => &[
+                "STATUS_MOTORDREHZAHL",
+                "STATUS_MOTORTEMPERATUR",
+                "STATUS_UBATT",
+                "STATUS_DKP_WINKEL",
             ],
             _ => &[
                 "STATUS_MESSWERTBLOCK_1",
@@ -391,9 +425,20 @@ impl ApexEdiabasStudioApp {
         self.live_poll_cycle = self.live_poll_cycle.wrapping_add(1);
 
         let resp = execute_api64_job(&sgbd_clean, job, "", self.force_simulation);
+
+        let parse_num = |val: &str| -> Option<f32> {
+            if let Ok(v) = val.trim().parse::<f32>() {
+                return Some(v);
+            }
+            let num_part: String = val.trim().chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+                .collect();
+            num_part.parse::<f32>().ok()
+        };
+
         for f in &resp.fields {
             let name = f.name.to_uppercase();
-            if let Ok(num) = f.value.parse::<f32>() {
+            if let Some(num) = parse_num(&f.value) {
                 if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
                     self.live_rpm = num;
                 } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") {
@@ -463,7 +508,7 @@ impl eframe::App for ApexEdiabasStudioApp {
         apply_fluent_theme(ctx);
 
         // Handle live telemetry polling
-        self.poll_live_gauges();
+        self.poll_live_gauges(false);
         if self.live_gauges_polling {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
@@ -1302,26 +1347,85 @@ impl ApexEdiabasStudioApp {
                         }
                     }
                     InpaSubTab::LiveGauges => {
-                        // Interface check banner
+                        // First-Class Hardware / ICOM A2 Interface Control Card
                         let current_iface = self.api64_health.interface_type.to_uppercase();
                         if current_iface.contains("REMOTE") {
                             egui::Frame::NONE
-                                .fill(Color32::from_rgb(45, 30, 10))
-                                .stroke(Stroke::new(1.0_f32, COLOR_WARNING))
+                                .fill(Color32::from_rgb(18, 30, 48))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 90, 150)))
                                 .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .inner_margin(egui::Margin::symmetric(14, 9))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("⚠️ EDIABAS.INI is currently set to 'REMOTE' (ICOM). If you are using a K+DCAN USB OBD cable on your car:").color(COLOR_WARNING).size(12.0));
-                                        if ui.button(RichText::new("👉 Switch to STD:OBD (USB K+DCAN)").strong()).clicked() {
-                                            match api64::set_ediabas_interface("STD:OBD") {
-                                                Ok(msg) => {
-                                                    self.status_banner = msg;
-                                                    self.api64_health.interface_type = "STD:OBD".into();
+                                        ui.label(RichText::new("🌐 BMW ICOM A2 Interface (EDIABAS REMOTE over TCP)").strong().color(Color32::WHITE).size(13.0));
+                                        status_badge(ui, "ICOM REMOTE ACTIVE", COLOR_SUCCESS);
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("Switch to STD:OBD (USB K+DCAN)").clicked() {
+                                                match api64::set_ediabas_interface("STD:OBD") {
+                                                    Ok(msg) => {
+                                                        self.status_banner = msg;
+                                                        self.api64_health.interface_type = "STD:OBD".into();
+                                                    }
+                                                    Err(e) => self.status_banner = format!("Failed: {e}"),
                                                 }
-                                                Err(e) => self.status_banner = format!("Failed: {e}"),
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Target ICOM IP:").size(12.0).color(COLOR_TEXT_SECONDARY));
+                                        ui.add(egui::TextEdit::singleline(&mut self.icom_ip_input).desired_width(120.0));
+                                        ui.label(RichText::new("Port:").size(12.0).color(COLOR_TEXT_SECONDARY));
+                                        ui.add(egui::TextEdit::singleline(&mut self.icom_port_input).desired_width(55.0));
+
+                                        if ui.button("💾 Save Target").clicked() {
+                                            if let Ok(p) = self.icom_port_input.trim().parse::<u16>() {
+                                                match api64::set_ediabas_remote_host(&self.icom_ip_input, p) {
+                                                    Ok(msg) => {
+                                                        self.status_banner = msg;
+                                                        self.api64_health.remote_host = self.icom_ip_input.clone();
+                                                        self.api64_health.remote_port = p;
+                                                    }
+                                                    Err(e) => self.status_banner = e,
+                                                }
                                             }
                                         }
+
+                                        if ui.button("📶 Test ICOM Port 6801 Ping").clicked() {
+                                            let p = self.icom_port_input.trim().parse::<u16>().unwrap_or(6801);
+                                            self.icom_ping_status = Some(api64::ping_icom_tcp(&self.icom_ip_input, p, 1500));
+                                        }
+
+                                        if let Some(ref st) = self.icom_ping_status {
+                                            match st {
+                                                Ok(latency) => status_badge(ui, &format!("ONLINE ({}ms)", latency), COLOR_SUCCESS),
+                                                Err(err) => status_badge(ui, &format!("OFFLINE ({})", err), COLOR_DANGER),
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        } else {
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(26, 32, 44))
+                                .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(14, 9))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("🔌 Active Interface: {}", self.api64_health.interface_type)).strong().size(13.0));
+                                        status_badge(ui, "USB K+DCAN", COLOR_ACCENT);
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.button("👉 Switch to REMOTE (ICOM A2 @ 192.168.68.41:6801)").clicked() {
+                                                match api64::set_ediabas_interface("REMOTE") {
+                                                    Ok(msg) => {
+                                                        self.status_banner = msg;
+                                                        self.api64_health.interface_type = "REMOTE".into();
+                                                    }
+                                                    Err(e) => self.status_banner = format!("Failed: {e}"),
+                                                }
+                                            }
+                                        });
                                     });
                                 });
                             ui.add_space(8.0);
@@ -1351,7 +1455,7 @@ impl ApexEdiabasStudioApp {
                             }
 
                             if ui.button(RichText::new("🔄 Single-Shot Poll").strong().size(12.5)).clicked() {
-                                self.poll_live_gauges();
+                                self.poll_live_gauges(true);
                             }
 
                             if self.live_gauges_polling {
@@ -1378,7 +1482,19 @@ impl ApexEdiabasStudioApp {
                                         ui.selectable_value(&mut self.live_target_sgbd, sg.to_string(), label);
                                     }
                                 });
-                            ui.text_edit_singleline(&mut self.live_target_sgbd);
+                            ui.add(egui::TextEdit::singleline(&mut self.live_target_sgbd).desired_width(85.0));
+
+                            // Quick Engine Chips
+                            for (chip_sgbd, chip_label) in [
+                                ("ms410ds3", "M52 (MS41)"),
+                                ("ms420ds0", "M52TU (MS42)"),
+                                ("ms430ds0", "M54 (MS43)"),
+                                ("d50m57", "M57 3.0d"),
+                            ] {
+                                if ui.small_button(chip_label).clicked() {
+                                    self.live_target_sgbd = chip_sgbd.into();
+                                }
+                            }
                         });
                         ui.add_space(10.0);
 
@@ -1394,7 +1510,7 @@ impl ApexEdiabasStudioApp {
 
                         for (title, val, max_v, unit, col) in gauges {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(title).strong().size(13.0).color(Color32::WHITE));
+                                ui.label(RichText::new(title).strong().size(13.5).color(Color32::WHITE));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1402,7 +1518,7 @@ impl ApexEdiabasStudioApp {
                                             RichText::new(format!("{val:.1} {unit}"))
                                                 .monospace()
                                                 .strong()
-                                                .size(15.0)
+                                                .size(17.0)
                                                 .color(col),
                                         );
                                     },
@@ -1411,7 +1527,7 @@ impl ApexEdiabasStudioApp {
                             ui.add(
                                 ProgressBar::new((val / max_v).clamp(0.0, 1.0))
                                     .fill(col)
-                                    .desired_height(12.0),
+                                    .desired_height(16.0),
                             );
                             ui.add_space(6.0);
                         }
@@ -1592,7 +1708,8 @@ impl ApexEdiabasStudioApp {
 
                         if ui.button("📥 1. Read ECU (CODIERDATEN_LESEN)").clicked() {
                             let sgbd = self.ncs_target_sgbd.clone();
-                            self.dispatch_job(&sgbd, "CODIERDATEN_LESEN", "");
+                            let actual_sgbd = crate::ncs_cabd::resolve_module_sgbd(&self.ncs_selected_chassis, &sgbd);
+                            self.dispatch_job(&actual_sgbd, "CODIERDATEN_LESEN", "");
                             self.ncs_workspace.fsw_psw_params =
                                 load_module_parameters_for_ecu(&self.ncs_selected_chassis, &sgbd);
                             let _ = save_fsw_psw_man(
@@ -1602,8 +1719,9 @@ impl ApexEdiabasStudioApp {
                             let ecu_trc = format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{sgbd}.TRC");
                             let _ = save_fsw_psw_man(&ecu_trc, &self.ncs_workspace.fsw_psw_params);
                             self.status_banner = format!(
-                                "Read ECU '{}' successfully — loaded {} authentic coding parameters",
+                                "Read ECU '{}' ({}) successfully — loaded {} authentic coding parameters",
                                 sgbd,
+                                actual_sgbd,
                                 self.ncs_workspace.fsw_psw_params.len()
                             );
                         }
@@ -1614,7 +1732,7 @@ impl ApexEdiabasStudioApp {
                                     .color(COLOR_SUCCESS),
                             )
                             .clicked()
-                        {
+                            {
                             match save_fsw_psw_man(
                                 r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.MAN",
                                 &self.ncs_workspace.fsw_psw_params,
@@ -1636,7 +1754,8 @@ impl ApexEdiabasStudioApp {
                                 &self.ncs_workspace.fsw_psw_params,
                             );
                             let sgbd = self.ncs_target_sgbd.clone();
-                            self.dispatch_job(&sgbd, "SG_CODIEREN", "");
+                            let actual_sgbd = crate::ncs_cabd::resolve_module_sgbd(&self.ncs_selected_chassis, &sgbd);
+                            self.dispatch_job(&actual_sgbd, "SG_CODIEREN", "");
                         }
                     });
 

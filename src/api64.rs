@@ -65,6 +65,8 @@ pub struct Api64HealthReport {
     pub api64_present: bool,
     pub ediabas_ini_path: String,
     pub interface_type: String,
+    pub remote_host: String,
+    pub remote_port: u16,
     pub ecu_dir_prg_count: usize,
     pub companion_dlls: Vec<CompanionDllStatus>,
 }
@@ -109,16 +111,33 @@ pub fn inspect_api64_environment() -> Api64HealthReport {
 
     let ini_path = format!(r"{bin_dir}\EDIABAS.INI");
     let mut interface_type = "STD:OBD (Default / Auto)".to_string();
+    let mut remote_host = "192.168.68.41".to_string();
+    let mut remote_port: u16 = 6801;
+
     if let Ok(bytes) = std::fs::read(&ini_path) {
         let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+        let mut in_tcp = false;
         for line in cow.lines() {
             let trimmed = line.trim();
-            if !trimmed.starts_with(';') && trimmed.to_ascii_lowercase().starts_with("interface") {
+            if trimmed.starts_with('[') {
+                in_tcp = trimmed.eq_ignore_ascii_case("[TCP]");
+            } else if in_tcp && !trimmed.starts_with(';') {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.split(';').next().unwrap_or("").trim();
+                    if key == "remotehost" && !val.is_empty() {
+                        remote_host = val.to_string();
+                    } else if key == "port" {
+                        if let Ok(p) = val.parse::<u16>() {
+                            remote_port = p;
+                        }
+                    }
+                }
+            } else if !trimmed.starts_with(';') && trimmed.to_ascii_lowercase().starts_with("interface") {
                 if let Some((_, rhs)) = trimmed.split_once('=') {
                     let val = rhs.split(';').next().unwrap_or("").trim();
                     if !val.is_empty() {
                         interface_type = val.to_string();
-                        break;
                     }
                 }
             }
@@ -154,8 +173,96 @@ pub fn inspect_api64_environment() -> Api64HealthReport {
         api64_present,
         ediabas_ini_path: ini_path,
         interface_type,
+        remote_host,
+        remote_port,
         ecu_dir_prg_count: ecu_count,
         companion_dlls,
+    }
+}
+
+/// Sets the remote host and port under [TCP] in EDIABAS.INI
+pub fn set_ediabas_remote_host(new_host: &str, new_port: u16) -> Result<String, String> {
+    let ini_candidates = [
+        r"C:\EDIABAS\BIN\EDIABAS.INI",
+        r"C:\EC-APPS\Ediabas\BIN\EDIABAS.INI",
+    ];
+    let mut updated = false;
+    for ini in &ini_candidates {
+        if let Ok(bytes) = std::fs::read(ini) {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+            let mut new_lines = Vec::new();
+            let mut in_tcp = false;
+            let mut host_set = false;
+            let mut port_set = false;
+            for line in cow.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') {
+                    if in_tcp {
+                        if !host_set {
+                            new_lines.push(format!("RemoteHost = {new_host}"));
+                            host_set = true;
+                        }
+                        if !port_set {
+                            new_lines.push(format!("Port = {new_port}"));
+                            port_set = true;
+                        }
+                    }
+                    in_tcp = trimmed.eq_ignore_ascii_case("[TCP]");
+                    new_lines.push(line.to_string());
+                } else if in_tcp && !trimmed.starts_with(';') {
+                    if let Some((k, _)) = trimmed.split_once('=') {
+                        let key = k.trim().to_ascii_lowercase();
+                        if key == "remotehost" {
+                            new_lines.push(format!("RemoteHost = {new_host}"));
+                            host_set = true;
+                            continue;
+                        } else if key == "port" {
+                            new_lines.push(format!("Port = {new_port}"));
+                            port_set = true;
+                            continue;
+                        }
+                    }
+                    new_lines.push(line.to_string());
+                } else {
+                    new_lines.push(line.to_string());
+                }
+            }
+            if in_tcp && !host_set {
+                new_lines.push(format!("RemoteHost = {new_host}"));
+            }
+            if in_tcp && !port_set {
+                new_lines.push(format!("Port = {new_port}"));
+            }
+            if std::fs::write(ini, new_lines.join("\r\n")).is_ok() {
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        crate::debug_log::log_event("CONFIG", &format!("Updated EDIABAS.INI [TCP] RemoteHost={new_host}, Port={new_port}"));
+        Ok(format!("Updated ICOM target to {new_host}:{new_port} in EDIABAS.INI"))
+    } else {
+        Err("Could not find EDIABAS.INI to update TCP settings".into())
+    }
+}
+
+/// Tests if TCP connection can be made to the remote ICOM (e.g. 192.168.68.41:6801)
+pub fn ping_icom_tcp(host: &str, port: u16, timeout_ms: u64) -> Result<u64, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let addr_str = format!("{host}:{port}");
+    let start = Instant::now();
+    match addr_str.to_socket_addrs() {
+        Ok(mut addrs) => {
+            if let Some(addr) = addrs.next() {
+                match TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)) {
+                    Ok(_) => Ok(start.elapsed().as_millis() as u64),
+                    Err(e) => Err(format!("Unreachable ({e})")),
+                }
+            } else {
+                Err("Invalid target IP address or hostname".into())
+            }
+        }
+        Err(e) => Err(format!("Invalid socket address: {e}")),
     }
 }
 
@@ -452,10 +559,10 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
             c_result.as_ptr(),
         );
 
-        // Poll __apiState(handle) while APIBUSY (0) until APIREADY (1) or error
+        // Poll __apiState(handle) while APIBUSY (0) until APIREADY (1) or error (up to 3000ms for ICOM REMOTE)
         let mut st = state_fn(handle);
         let mut loops = 0;
-        while st == APIBUSY && loops < 150 {
+        while st == APIBUSY && loops < 300 {
             std::thread::sleep(Duration::from_millis(10));
             st = state_fn(handle);
             loops += 1;
@@ -597,16 +704,25 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                 timestamp,
             }
         } else {
-            let _err_code = api_error_code.map(|f| f(handle)).unwrap_or(-1);
+            let err_code = api_error_code.map(|f| f(handle)).unwrap_or(-1);
             let mut err_buf = vec![0i8; 256];
             if let Ok(err_txt_fn) = api_error_text {
                 err_txt_fn(handle, err_buf.as_mut_ptr(), 255);
             }
-            let _err_text = CStr::from_ptr(err_buf.as_ptr()).to_string_lossy().into_owned();
+            let err_text = CStr::from_ptr(err_buf.as_ptr()).to_string_lossy().into_owned();
+            crate::debug_log::log_event(
+                "EDIABAS_ERR",
+                &format!("SGBD: {clean_sgbd} | Job: {job} | State: {st} | ErrorCode: {err_code} | ErrorText: '{err_text}'"),
+            );
             end_fn(handle);
 
             // Seamless fallback to rich offline simulation when interface/vehicle is disconnected
-            build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp)
+            let mut sim = build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp);
+            if err_code != 0 && err_code != -1 {
+                sim.error_code = Some(err_code as i16);
+                sim.error_text = Some(err_text);
+            }
+            sim
         }
     }
 }

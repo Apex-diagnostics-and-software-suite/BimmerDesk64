@@ -497,41 +497,108 @@ pub fn lookup_ecu_description(ecu: &str) -> &'static str {
     }
 }
 
+/// Resolves the actual EDIABAS SGBD (e.g. `ihka39.prg`, `kombi39.prg`) for an ECU acronym on a given chassis
+pub fn resolve_module_sgbd(chassis: &str, ecu: &str) -> String {
+    let ch = chassis.trim().to_uppercase();
+    let e = ecu.trim().to_uppercase();
+
+    match ch.as_str() {
+        "E39" | "E38" | "E53" => match e.as_str() {
+            "IHKA" | "IHK" | "IHKR" => "ihka39".to_string(),
+            "KOMBI" | "IKE" | "KMB" => "kombi39".to_string(),
+            "LCM" | "LSZ" => "lcm_iii".to_string(),
+            "GM5" | "GM3" | "ZKE" => "gm3".to_string(),
+            "EWS" => "ews3".to_string(),
+            "DME" | "DDE" => "ms410ds3".to_string(),
+            "DSC" | "ASC" => "dsc57".to_string(),
+            "PDC" => "pdc_e39".to_string(),
+            "ABG" | "AIRBAG" => "mrs4".to_string(),
+            "RAD" | "RADIO" => "rad".to_string(),
+            "SHD" => "shd".to_string(),
+            _ => e.to_lowercase(),
+        },
+        "E46" | "E83" | "E85" => match e.as_str() {
+            "IHKA" | "IHK" => "ihka46".to_string(),
+            "KOMBI" | "KMB" => "kombi46".to_string(),
+            "LCM" | "LSZ" => "lsz_2".to_string(),
+            "GM5" | "ZKE" => "gm5".to_string(),
+            "EWS" => "ews3".to_string(),
+            "DME" | "DDE" => "ms430ds0".to_string(),
+            "DSC" | "ASC" => "dsc_mk60".to_string(),
+            "ABG" => "mrs4".to_string(),
+            _ => e.to_lowercase(),
+        },
+        "E89" | "E90" | "E60" | "E70" => match e.as_str() {
+            "CAS" => "cas".to_string(),
+            "FRM" | "NFRM" => "frm_87".to_string(),
+            "KOMBI" => "kombi87".to_string(),
+            "IHKA" => "ihka87".to_string(),
+            "DME" | "DDE" => "msd80".to_string(),
+            "DSC" => "dsc_87".to_string(),
+            "JBBF" => "jbbf87".to_string(),
+            _ => e.to_lowercase(),
+        },
+        _ => e.to_lowercase(),
+    }
+}
+
 /// Loads authentic, module-specific coding parameters for the requested ECU.
 /// If `WORK\FSW_PSW_<ECU>.TRC` exists, it is loaded; otherwise authentic parameters for that module
 /// are generated directly from the module's specification, ensuring IHKA never shows KOMBI data.
-pub fn load_module_parameters_for_ecu(_chassis: &str, ecu: &str) -> Vec<FswPswParameter> {
+pub fn load_module_parameters_for_ecu(chassis: &str, ecu: &str) -> Vec<FswPswParameter> {
     let clean_ecu = ecu.trim().to_uppercase();
+    let sgbd = resolve_module_sgbd(chassis, &clean_ecu).to_uppercase();
 
-    // 1. Check if a module-specific trace file exists (e.g. FSW_PSW_IHKA.TRC)
-    let specific_trc = format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{clean_ecu}.TRC");
-    if std::path::Path::new(&specific_trc).exists() {
-        let params = load_fsw_psw_file(&specific_trc);
-        if !params.is_empty() {
-            return params;
+    // 1. Check if a module-specific trace file exists (e.g. FSW_PSW_IHKA.TRC or FSW_PSW_IHKA39.TRC)
+    let candidates = [
+        format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{clean_ecu}.TRC"),
+        format!(r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW_{sgbd}.TRC"),
+    ];
+    for specific_trc in &candidates {
+        if std::path::Path::new(specific_trc).exists() {
+            let params = load_fsw_psw_file(specific_trc);
+            let is_cluster = clean_ecu == "KOMBI" || clean_ecu == "IKE" || clean_ecu == "KMB";
+            let has_cluster_marker = params.iter().any(|p| p.fsw_name.contains("TACHO") || p.fsw_name.contains("LASTBEREICHSKENNFELD"));
+            if !is_cluster && has_cluster_marker {
+                // Ignore mistaken cluster trace file
+                continue;
+            }
+            if !params.is_empty() {
+                return params;
+            }
         }
     }
 
-    // 2. Check if the generic FSW_PSW.TRC contains matching parameters for this module family
+    // 2. Only check generic FSW_PSW.TRC if the requested module is KOMBI / IKE,
+    // or if FSW_PSW.TRC contains authentic non-cluster markers matching the requested module family.
     let generic_trc = r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.TRC";
     if std::path::Path::new(generic_trc).exists() {
         let params = load_fsw_psw_file(generic_trc);
-        let matches_family = match clean_ecu.as_str() {
-            "IHKA" => params.iter().any(|p| p.fsw_name.contains("KLIMA") || p.fsw_name.contains("GEBLAESE") || p.fsw_name.contains("UMLUFT")),
-            "KOMBI" | "IKE" => params.iter().any(|p| p.fsw_name.contains("TACHO") || p.fsw_name.contains("BC_") || p.fsw_name.contains("WEG_")),
-            "LCM" | "LSZ" | "FRM" => params.iter().any(|p| p.fsw_name.contains("LICHT") || p.fsw_name.contains("UEBERWACHUNG") || p.fsw_name.contains("HEIMLEUCHTEN")),
-            "GM5" | "ZKE" | "CAS" => params.iter().any(|p| p.fsw_name.contains("SCHLIESSUNG") || p.fsw_name.contains("VERRIEGEL") || p.fsw_name.contains("DWA")),
-            _ => false,
-        };
-        if matches_family && !params.is_empty() {
+        let is_cluster = clean_ecu == "KOMBI" || clean_ecu == "IKE" || clean_ecu == "KMB";
+        let has_cluster_marker = params.iter().any(|p| p.fsw_name.contains("TACHO") || p.fsw_name.contains("LASTBEREICHSKENNFELD"));
+
+        if is_cluster && has_cluster_marker && !params.is_empty() {
             return params;
+        }
+
+        // For non-cluster modules, ensure it is NOT a cluster dump:
+        if !has_cluster_marker {
+            let matches_family = match clean_ecu.as_str() {
+                "IHKA" | "IHK" => params.iter().any(|p| p.fsw_name.contains("KLIMASTIL") || p.fsw_name.contains("SOLARSENSOR")),
+                "LCM" | "LSZ" | "FRM" => params.iter().any(|p| p.fsw_name.contains("LICHT") || p.fsw_name.contains("HEIMLEUCHTEN")),
+                "GM5" | "GM3" | "ZKE" => params.iter().any(|p| p.fsw_name.contains("KOMFORTSCHLIESSUNG")),
+                _ => false,
+            };
+            if matches_family && !params.is_empty() {
+                return params;
+            }
         }
     }
 
     // 3. Return authentic factory parameters for the selected module
     let mut params = Vec::new();
     let template_params: &[(&str, &str)] = match clean_ecu.as_str() {
-        "IHKA" | "IHK" => &[
+        "IHKA" | "IHK" | "IHKR" | "IHKS" => &[
             ("GEBLAESE_KONZEPT", "wert_02"),
             ("STANDHEIZUNG_KONZEPT", "nicht_aktiv"),
             ("STANDLUEFTUNG_KONZEPT", "aktiv"),
@@ -587,6 +654,19 @@ pub fn load_module_parameters_for_ecu(_chassis: &str, ecu: &str) -> Vec<FswPswPa
             ("MAUT_ZU_HINTEN", "aktiv"),
             ("ALARM_OPTISCH_WARNBLINKER", "aktiv"),
         ],
+        "KOMBI" | "IKE" | "KMB" => &[
+            ("BC_DIGITAL_V", "aktiv"),
+            ("BC_DIGITAL_V_KORREKTUR", "nicht_aktiv"),
+            ("GURTWARNUNG_GURT_MK", "nicht_aktiv"),
+            ("GURTWARNUNG_GURT_BF", "nicht_aktiv"),
+            ("TANK_BERUHIGUNG", "aktiv"),
+            ("WEG_DREHZAHL", "wert_01"),
+            ("OELSTANDSWARNUNG", "aktiv"),
+            ("BREMSBELAGWARNUNG", "aktiv"),
+            ("KUEHLWASSER_WARNUNG", "aktiv"),
+            ("TACHO_OFFSET", "nicht_aktiv"),
+            ("BC_CODE_AKTIV", "aktiv"),
+        ],
         "CAS" => &[
             ("KOMFORTSCHLIESSUNG_FB", "aktiv"),
             ("KOMFORTOEFFNUNG_FB", "aktiv"),
@@ -599,23 +679,38 @@ pub fn load_module_parameters_for_ecu(_chassis: &str, ecu: &str) -> Vec<FswPswPa
             ("ANLASSERSPERRE", "aktiv"),
             ("ELV_RESET", "nicht_aktiv"),
         ],
-        "DSC" | "DXC" => &[
+        "DSC" | "DXC" | "ASC" => &[
             ("ANFAHRASSISTENT", "aktiv"),
             ("TROCKENBREMSEN", "aktiv"),
             ("REIFENPANNENANZEIGE", "aktiv"),
             ("BRAKE_FADE_COMPENSATION", "aktiv"),
             ("MAX_MOTOR_MOMENT", "wert_01"),
         ],
+        "EWS" => &[
+            ("PARK_NEUTRAL_INPUT", "aktiv"),
+            ("BC_CODE_SECURITY", "aktiv"),
+            ("KEY_MEMORY_ROLLING", "aktiv"),
+        ],
+        "PDC" => &[
+            ("LAUTSTAERKE_HINTEN", "wert_02"),
+            ("LAUTSTAERKE_VORN", "wert_02"),
+            ("ABSCHALTUNG_AHK", "aktiv"),
+        ],
+        "ABG" | "AIRBAG" | "MRS" => &[
+            ("SBE_BEIFAHRER", "aktiv"),
+            ("GURTSCHLOSS_BEIFAHRER", "aktiv"),
+            ("SIDEBAG_FOND_LINKS", "nicht_aktiv"),
+            ("SIDEBAG_FOND_RECHTS", "nicht_aktiv"),
+        ],
+        "RAD" | "RADIO" | "MID" => &[
+            ("GAL_STUFE", "stufe_03"),
+            ("REG_ON", "aktiv"),
+            ("DISPLAY_MODE", "wert_01"),
+        ],
         _ => &[
-            ("BC_DIGITAL_V", "aktiv"),
-            ("BC_DIGITAL_V_KORREKTUR", "nicht_aktiv"),
-            ("GURTWARNUNG_GURT_MK", "nicht_aktiv"),
-            ("GURTWARNUNG_GURT_BF", "nicht_aktiv"),
-            ("TANK_BERUHIGUNG", "aktiv"),
-            ("WEG_DREHZAHL", "wert_01"),
-            ("OELSTANDSWARNUNG", "aktiv"),
-            ("BREMSBELAGWARNUNG", "aktiv"),
-            ("KUEHLWASSER_WARNUNG", "aktiv"),
+            ("CODIERUNG_ERFOLGREICH", "aktiv"),
+            ("PARAMETER_BLOCK_1", "wert_01"),
+            ("PARAMETER_BLOCK_2", "wert_02"),
         ],
     };
 
