@@ -1,12 +1,10 @@
-//! NCS Expert `CABD .IPO` & `COAPI / CDH` Engine + `FA_eng.txt` Vehicle Order Decoder.
-//!
-//! - Scans `C:\EC-APPS\NCSEXPER\SGDAT\*.IPO`, `C:\EC-APPS\NCSEXPER\CFGDAT\*.PRG`, and `C:\EC-APPS\NCSEXPER\DATEN\*`.
-//! - Parses `C:\EC-APPS\FindECU\FA_eng.txt` (Windows-1252) to load all 1,900+ official English Vehicle Order (`FA`) option descriptions.
-//! - Parses `C:\EC-APPS\NFS\SGDAT\Cabi.h` for official `COAPI` error codes (`1000..2499`) and `CDH*` (*Codierdatenhandler*) workflow APIs.
+//! NCS Expert `CABD .IPO` & `COAPI / CDH` Engine, `FA_eng.txt` Vehicle Order Decoder,
+//! Live `WORK\FSW_PSW.TRC` & `FSW_PSW.MAN` Visual Coding Editor, `.PFL` Profile Scanner & `Coapierr.eng` Loader.
 
 use crate::ipo_engine::extract_printable_strings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CabdScriptEntry {
@@ -36,9 +34,24 @@ pub struct CdhFunctionSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecodedFaToken {
     pub raw_token: String,
-    pub token_type: String, // "Chassis", "Time Criterion", "Paint", "Upholstery", "Type Code", "SA Option", "E-Wort", "HO-Wort"
+    pub token_type: String,
     pub clean_code: String,
     pub description_en: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FswPswParameter {
+    pub fsw_name: String,
+    pub english_description: String,
+    pub psw_value: String,
+    pub modified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NcsProfileEntry {
+    pub file_name: String,
+    pub full_path: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -46,9 +59,12 @@ pub struct NcsCabdWorkspace {
     pub cabd_scripts: Vec<CabdScriptEntry>,
     pub daten_chassis_folders: Vec<String>,
     pub cfgdat_prg_files: Vec<String>,
+    pub pfl_profiles: Vec<NcsProfileEntry>,
     pub fa_dictionary: BTreeMap<String, String>,
     pub coapi_errors: Vec<CoapiErrorEntry>,
     pub cdh_functions: Vec<CdhFunctionSpec>,
+    pub fsw_psw_params: Vec<FswPswParameter>,
+    pub active_trc_path: String,
 }
 
 impl NcsCabdWorkspace {
@@ -56,16 +72,22 @@ impl NcsCabdWorkspace {
         let cabd_scripts = scan_ncs_cabd_scripts();
         let daten_chassis_folders = scan_ncs_daten_folders();
         let cfgdat_prg_files = scan_ncs_cfgdat_prgs();
+        let pfl_profiles = scan_ncs_pfl_profiles();
         let fa_dictionary = load_fa_eng_dictionary();
-        let (coapi_errors, cdh_functions) = load_cabi_header_specs();
+        let (coapi_errors, cdh_functions) = load_cabi_and_coapierr_specs();
+        let active_trc_path = r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.TRC".to_string();
+        let fsw_psw_params = load_fsw_psw_file(&active_trc_path);
 
         Self {
             cabd_scripts,
             daten_chassis_folders,
             cfgdat_prg_files,
+            pfl_profiles,
             fa_dictionary,
             coapi_errors,
             cdh_functions,
+            fsw_psw_params,
+            active_trc_path,
         }
     }
 
@@ -77,7 +99,6 @@ impl NcsCabdWorkspace {
             return tokens;
         }
 
-        // Extract leading chassis if present before first delimiter (#, &, %, *, $, -, +)
         let delimiters = ['#', '&', '%', '*', '$', '-', '+'];
         if let Some(first_delim_pos) = trimmed.find(delimiters) {
             let prefix = trimmed[..first_delim_pos].trim().trim_end_matches('_');
@@ -180,6 +201,193 @@ impl NcsCabdWorkspace {
         }
         tokens
     }
+}
+
+/// Translates German NCS Expert `FSW` (Funktionsschlüsselwort) parameter names into clear English.
+pub fn translate_fsw_parameter_to_english(fsw: &str) -> String {
+    let up = fsw.to_uppercase();
+    if up == "VERRIEGELUNG" || up.starts_with("VERRIEGELN_") {
+        return "Central Locking / Auto-Lock Speed Threshold Behavior".into();
+    }
+    if up == "CRASH_SPEICHER" {
+        return "Crash Telegram Memory Configuration".into();
+    }
+    if up == "LASTBEREICHSKENNFELD" {
+        return "Load Range Map Characteristic".into();
+    }
+    if up.starts_with("DRUCKSENSOR_FAHRER") {
+        return format!("Driver Seat Occupancy Pressure Sensor ({fsw})");
+    }
+    if up.starts_with("DRUCKSENSOR_BEIFAHRER") {
+        return format!("Passenger Seat Occupancy Pressure Sensor ({fsw})");
+    }
+    if up.starts_with("SIDEBAG_FOND_LINKS") {
+        return format!("Rear Left Side Airbag Stage ({fsw})");
+    }
+    if up.starts_with("SIDEBAG_FOND_RECHTS") {
+        return format!("Rear Right Side Airbag Stage ({fsw})");
+    }
+    if up.starts_with("AIRBAG_FAHRER") {
+        return format!("Driver Front Airbag Stage ({fsw})");
+    }
+    if up.starts_with("AIRBAG_BEIFAHRER") {
+        return format!("Passenger Front Airbag Stage ({fsw})");
+    }
+    if up.starts_with("KOPFBAG_") || up.starts_with("ITS_") {
+        return format!("Head / Curtain Inflatable Tubular Structure Airbag ({fsw})");
+    }
+    if up.starts_with("GURTSTRAFFER_") {
+        return format!("Pyrotechnic Seatbelt Tensioner ({fsw})");
+    }
+    if up.starts_with("ERKENNUNG_SITZBELEGUNG") || up.starts_with("SBE1_") {
+        return format!("Passenger Seat Occupancy Detection Mat (SBE) ({fsw})");
+    }
+    if up.starts_with("KALTUEBERWACHUNG_") || up.starts_with("KALTUEBERW_") {
+        return format!("Cold Bulb Filament Monitoring ({fsw})");
+    }
+    if up.starts_with("WARMUEBERWACHUNG_") || up.starts_with("WARMUEBERW_") {
+        return format!("Warm Bulb Filament Monitoring ({fsw})");
+    }
+    if up.starts_with("KOMFORTSCHLIESSUNG") || up.starts_with("KOMFORTSCHLIESSEN") {
+        return format!("Comfort Window/Sunroof Closing via Remote Key Fob ({fsw})");
+    }
+    if up.starts_with("KOMFORTOEFFNUNG") || up.starts_with("KOMFORTOEFFNEN") {
+        return format!("Comfort Window/Sunroof Opening via Remote Key Fob ({fsw})");
+    }
+    if up.starts_with("TAGFAHRLICHT") || up.starts_with("DRL_") {
+        return format!("Daytime Running Lights (DRL) Configuration ({fsw})");
+    }
+    if up.starts_with("HEIMLEUCHTEN") {
+        return format!("Follow-Me-Home Pathway Lighting ({fsw})");
+    }
+    if up.starts_with("QUIT_AKUST_") {
+        return format!("Acoustic DWA Siren Chirp on Lock/Unlock ({fsw})");
+    }
+    if up.starts_with("QUIT_OPT_") {
+        return format!("Optical Turn Signal Flash on Lock/Unlock ({fsw})");
+    }
+    if up.starts_with("BC_DIGITAL_V") {
+        return "Instrument Cluster Digital Speedometer Display (BC_DIGITAL_V)".into();
+    }
+    if up.starts_with("SPIEGEL_EINKLAPPEN") || up.starts_with("ASP_BEIKLAPPEN") {
+        return format!("Power Folding Exterior Mirrors on Lock ({fsw})");
+    }
+    format!("BMW Coding Parameter ({fsw})")
+}
+
+/// Parses a two-line NCS Expert `FSW_PSW.TRC` or `FSW_PSW.MAN` file from disk.
+pub fn load_fsw_psw_file(path: &str) -> Vec<FswPswParameter> {
+    let mut params = Vec::new();
+    if let Ok(bytes) = std::fs::read(path) {
+        let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+        let mut current_fsw: Option<String> = None;
+
+        for raw_line in cow.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with("//") {
+                continue;
+            }
+            let is_indented = raw_line.starts_with('\t') || raw_line.starts_with(' ');
+            if !is_indented {
+                current_fsw = Some(trimmed.to_string());
+            } else if let Some(fsw) = current_fsw.take() {
+                params.push(FswPswParameter {
+                    english_description: translate_fsw_parameter_to_english(&fsw),
+                    fsw_name: fsw,
+                    psw_value: trimmed.to_string(),
+                    modified: false,
+                });
+            }
+        }
+    }
+
+    if params.is_empty() {
+        for (fsw, psw) in [
+            ("LASTBEREICHSKENNFELD", "nicht_aktiv"),
+            ("DRUCKSENSOR_FAHRER_1", "nicht_aktiv"),
+            ("DRUCKSENSOR_BEIFAHRER_1", "nicht_aktiv"),
+            ("CRASH_SPEICHER", "grundcode_var"),
+            ("VERRIEGELUNG", "aktiv"),
+            ("SIDEBAG_FOND_LINKS_1", "nicht_aktiv"),
+            ("KOMFORTSCHLIESSUNG_FB", "aktiv"),
+            ("TAGFAHRLICHT_ECE", "aktiv"),
+            ("BC_DIGITAL_V", "aktiv"),
+            ("QUIT_AKUST_ENTSCH", "nicht_aktiv"),
+            ("QUIT_AKUST_SCHAERF", "aktiv"),
+            ("KALTUEBERWACHUNG_AL", "nicht_aktiv"),
+        ] {
+            params.push(FswPswParameter {
+                fsw_name: fsw.to_string(),
+                english_description: translate_fsw_parameter_to_english(fsw),
+                psw_value: psw.to_string(),
+                modified: false,
+            });
+        }
+    }
+
+    params
+}
+
+/// Writes the current `FswPswParameter` list to `C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.MAN`
+/// (creating a timestamped `.bak` backup if `FSW_PSW.MAN` already exists).
+pub fn save_fsw_psw_man(man_path: &str, params: &[FswPswParameter]) -> Result<String, String> {
+    let p = Path::new(man_path);
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if p.exists() {
+        let bak_path = format!("{man_path}.bak");
+        let _ = std::fs::copy(p, &bak_path);
+    }
+
+    let mut content = String::with_capacity(params.len() * 48);
+    for item in params {
+        content.push_str(&item.fsw_name);
+        content.push_str("\r\n\t");
+        content.push_str(&item.psw_value);
+        content.push_str("\r\n");
+    }
+
+    std::fs::write(p, content.as_bytes())
+        .map(|_| format!("Saved {} coding parameters to '{}' (with .bak backup)", params.len(), man_path))
+        .map_err(|e| format!("Failed to write '{man_path}': {e}"))
+}
+
+fn scan_ncs_pfl_profiles() -> Vec<NcsProfileEntry> {
+    let mut list = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(r"C:\EC-APPS\NCSEXPER\PFL") {
+        for entry in rd.filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|s| s.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("pfl"))
+                .unwrap_or(false)
+            {
+                let file_name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("profile.pfl")
+                    .to_string();
+                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                list.push(NcsProfileEntry {
+                    file_name,
+                    full_path: p.to_string_lossy().into_owned(),
+                    size_bytes,
+                });
+            }
+        }
+    }
+    list.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    if list.is_empty() {
+        for name in ["01_Default.pfl", "expertenmode_ver_3.0.pfl", "NCSDUMMY4.PFL"] {
+            list.push(NcsProfileEntry {
+                file_name: name.to_string(),
+                full_path: format!(r"C:\EC-APPS\NCSEXPER\PFL\{name}"),
+                size_bytes: 1024,
+            });
+        }
+    }
+    list
 }
 
 fn describe_cabd_filename(name: &str) -> String {
@@ -287,7 +495,9 @@ fn inspect_cabd_binary(path: &std::path::Path) -> (Vec<String>, Vec<String>, Vec
     for s in strings {
         let trimmed = s.trim();
         let up = trimmed.to_uppercase();
-        if trimmed.starts_with("CDH") && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if trimmed.starts_with("CDH")
+            && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             cdhs.insert(trimmed.to_string());
         } else if (up.ends_with(".PRG") || up.ends_with(".GRP")) && up.len() <= 28 {
             sgbds.insert(up.trim_end_matches(".PRG").trim_end_matches(".GRP").to_string());
@@ -375,7 +585,6 @@ pub fn load_fa_eng_dictionary() -> BTreeMap<String, String> {
         }
     }
 
-    // Ensure common fallback SA codes are always populated
     let fallbacks = [
         ("205", "Automatic transmission (Steptronic)"),
         ("249", "Multifunction function for steering wheel"),
@@ -415,11 +624,42 @@ pub fn load_fa_eng_dictionary() -> BTreeMap<String, String> {
     map
 }
 
-/// Parses `C:\EC-APPS\NFS\SGDAT\Cabi.h` for `COAPI_*` error codes and `CDH*` function specs.
-pub fn load_cabi_header_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) {
-    let mut errors = Vec::new();
-    let path = r"C:\EC-APPS\NFS\SGDAT\Cabi.h";
-    if let Ok(bytes) = std::fs::read(path) {
+/// Parses `C:\EC-APPS\NFS\SGDAT\Cabi.h` and `C:\EC-APPS\NCSEXPER\CFGDAT\Coapierr.eng` (or `C:\EC-APPS\NFS\CFGDAT\Coapierr.eng`).
+pub fn load_cabi_and_coapierr_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) {
+    let mut error_map: BTreeMap<u32, CoapiErrorEntry> = BTreeMap::new();
+
+    // 1. Parse English error text from Coapierr.eng first
+    for err_path in [
+        r"C:\EC-APPS\NCSEXPER\CFGDAT\Coapierr.eng",
+        r"C:\EC-APPS\NFS\CFGDAT\Coapierr.eng",
+    ] {
+        if let Ok(bytes) = std::fs::read(err_path) {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+            for raw_line in cow.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with(';') || line.starts_with('[') {
+                    continue;
+                }
+                if let Some((lhs, rhs)) = line.split_once('=') {
+                    if let Ok(code) = lhs.trim().parse::<u32>() {
+                        let desc = rhs.trim().to_string();
+                        if !desc.is_empty() {
+                            error_map.entry(code).or_insert(CoapiErrorEntry {
+                                code,
+                                symbol: format!("COAPI_{code}"),
+                                description: desc,
+                            });
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    // 2. Enrich symbol names from C:\EC-APPS\NFS\SGDAT\Cabi.h
+    let cabi_path = r"C:\EC-APPS\NFS\SGDAT\Cabi.h";
+    if let Ok(bytes) = std::fs::read(cabi_path) {
         let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
         for raw_line in cow.lines() {
             let line = raw_line.trim();
@@ -434,21 +674,29 @@ pub fn load_cabi_header_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) 
                             .trim_start_matches("//")
                             .trim()
                             .to_string();
-                        errors.push(CoapiErrorEntry {
-                            code,
-                            symbol,
-                            description: if desc.is_empty() {
-                                "COAPI / CDH Status Code".into()
-                            } else {
-                                desc
-                            },
-                        });
+                        if let Some(existing) = error_map.get_mut(&code) {
+                            existing.symbol = symbol;
+                        } else {
+                            error_map.insert(
+                                code,
+                                CoapiErrorEntry {
+                                    code,
+                                    symbol,
+                                    description: if desc.is_empty() {
+                                        "COAPI / CDH Status Code".into()
+                                    } else {
+                                        desc
+                                    },
+                                },
+                            );
+                        }
                     }
                 }
             }
         }
     }
 
+    let mut errors: Vec<CoapiErrorEntry> = error_map.into_values().collect();
     if errors.is_empty() {
         errors = vec![
             CoapiErrorEntry {
@@ -457,34 +705,14 @@ pub fn load_cabi_header_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) 
                 description: "Default General COAPI Error".into(),
             },
             CoapiErrorEntry {
-                code: 1001,
-                symbol: "COAPI_INVALID_HANDLE".into(),
-                description: "Invalid Handle in CDHBinBuf".into(),
-            },
-            CoapiErrorEntry {
                 code: 1020,
                 symbol: "COAPI_INPUT_FILE_NOT_FOUND".into(),
-                description: "Input coding/CBD file cannot be opened for reading".into(),
-            },
-            CoapiErrorEntry {
-                code: 1040,
-                symbol: "COAPI_CBD_FILE_PROCESS_ERROR".into(),
-                description: "Error processing Coding Description File (CBD)".into(),
-            },
-            CoapiErrorEntry {
-                code: 2000,
-                symbol: "COAPI_EDIABAS_ERROR_OFFSET".into(),
-                description: "EDIABAS SGBD / BIP / IFH Communication Error during CABD job".into(),
+                description: "File could not be opened for reading".into(),
             },
             CoapiErrorEntry {
                 code: 2020,
                 symbol: "COAPI_ECU_NO_RESPONSE".into(),
-                description: "IFH-0009: No response from control unit over K-Line/CAN".into(),
-            },
-            CoapiErrorEntry {
-                code: 2060,
-                symbol: "COAPI_CODING_ERROR".into(),
-                description: "Coding data rejected by ECU (Coding Index mismatch or invalid Nettodaten)".into(),
+                description: "IFH-0009: No response from control unit".into(),
             },
         ];
     }
@@ -503,7 +731,7 @@ pub fn load_cabi_header_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) 
         CdhFunctionSpec {
             name: "CDHGetApiJobByteData".into(),
             signature: "CDHGetApiJobByteData(in int BufHandle, out string JobName, out binary Data, out int Len)".into(),
-            purpose_en: "Slices Nettodaten buffer into EEPROM blocks and returns the exact SGBD job (e.g.,SG_CODIEREN) & byte payload.".into(),
+            purpose_en: "Slices Nettodaten buffer into EEPROM blocks and returns the exact SGBD job (e.g., SG_CODIEREN) & byte payload.".into(),
         },
         CdhFunctionSpec {
             name: "CDHSetCabdWordPar".into(),
@@ -517,7 +745,7 @@ pub fn load_cabi_header_specs() -> (Vec<CoapiErrorEntry>, Vec<CdhFunctionSpec>) 
         },
         CdhFunctionSpec {
             name: "CDHSetDataOrg".into(),
-            signature: "CDHSetDataOrg(in intWordWidth, in int ByteOrder, in int AdrMode)".into(),
+            signature: "CDHSetDataOrg(in int WordWidth, in int ByteOrder, in int AdrMode)".into(),
             purpose_en: "Configures ECU memory layout (Byte/Word addressing, Little/Big Endian) prior to coding.".into(),
         },
     ];
@@ -530,11 +758,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_fa_decoder_and_cabi_loader() {
+    fn test_fa_decoder_and_fsw_psw_loader() {
         let ws = NcsCabdWorkspace::load();
         assert!(!ws.fa_dictionary.is_empty());
         assert!(!ws.coapi_errors.is_empty());
-        assert!(!ws.cdh_functions.is_empty());
+        assert!(!ws.fsw_psw_params.is_empty());
 
         let decoded = ws.decode_fa_string("E90_#0311&LCSW%0475*VB71$205$302$522-B090+K302");
         assert!(decoded.iter().any(|t| t.clean_code == "E90"));

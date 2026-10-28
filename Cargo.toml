@@ -1,6 +1,6 @@
 [package]
 name = "apex-ediabas-studio"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["BMW Apex Suite Team"]
 description = "Apex EDIABAS & Script Studio v1.0.0 — Unified 64-Bit Replacement & Script Runner for INPA/INPA64 (.IPO/.IPS), NCS Expert (CABD .IPO + COAPI/CDH), Tool32 (.PRG/.GRP), and Factory EDIABAS Binaries powered by api64.dll"

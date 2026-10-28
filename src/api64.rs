@@ -10,14 +10,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub const APITRUE: i16 = 1;
-pub const APIFALSE: i16 = 0;
-pub const APIBUSY: i16 = 1;
-pub const APIREADY: i16 = 0;
 #[allow(dead_code)]
-pub const APIBREAK: i16 = 2;
+pub const APITRUE: i32 = 1;
+pub const APIFALSE: i32 = 0;
+pub const APIBUSY: i32 = 0;
+pub const APIREADY: i32 = 1;
 #[allow(dead_code)]
-pub const APIERROR: i16 = 3;
+pub const APIBREAK: i32 = 2;
+#[allow(dead_code)]
+pub const APIERROR: i32 = 3;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
 
@@ -299,67 +300,53 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
     ensure_ediabas_bin_in_search_path(bin_dir);
     preload_with_altered_search_path(dll_path);
 
+    // Keep api64.dll loaded for the entire lifetime of the process so ebas64.dll / tracex64.dll
+    // background threads are never invalidated by FreeLibrary.
+    static API64_LIB: std::sync::OnceLock<Option<libloading::Library>> = std::sync::OnceLock::new();
+    let Some(lib) = API64_LIB.get_or_init(|| unsafe { libloading::Library::new(dll_path).ok() }).as_ref() else {
+        return build_simulated_response(
+            clean_sgbd,
+            job,
+            args,
+            start.elapsed().as_millis() as u64,
+            timestamp,
+        );
+    };
+
     unsafe {
-        let Ok(lib) = libloading::Library::new(dll_path) else {
-            return build_simulated_response(
-                clean_sgbd,
-                job,
-                args,
-                start.elapsed().as_millis() as u64,
-                timestamp,
-            );
-        };
-
-        type ApiInitFn = unsafe extern "system" fn() -> i16;
-        type ApiEndFn = unsafe extern "system" fn();
+        // Exact 64-bit multi-instance handle signatures from Softing/BMW apiNET464.dll:
+        type ApiInitFn = unsafe extern "system" fn(*mut u32) -> i32;
+        type ApiEndFn = unsafe extern "system" fn(u32);
         type ApiJobFn =
-            unsafe extern "system" fn(*const i8, *const i8, *const i8, *const i8) -> i16;
-        type ApiStateFn = unsafe extern "system" fn() -> i16;
-        type ApiResultSetsFn = unsafe extern "system" fn(*mut i16) -> i16;
-        type ApiResultNumberFn = unsafe extern "system" fn(*mut i16, i16) -> i16;
-        type ApiResultNameFn = unsafe extern "system" fn(*mut i8, i16, i16) -> i16;
+            unsafe extern "system" fn(u32, *const i8, *const i8, *const i8, *const i8);
+        type ApiStateFn = unsafe extern "system" fn(u32) -> i32;
+        type ApiResultSetsFn = unsafe extern "system" fn(u32, *mut u16) -> i32;
+        type ApiResultNumberFn = unsafe extern "system" fn(u32, *mut u16, u16) -> i32;
+        type ApiResultNameFn = unsafe extern "system" fn(u32, *mut i8, u16, u16) -> i32;
         type ApiResultTextFn =
-            unsafe extern "system" fn(*mut i8, *const i8, i16, *const i8) -> i16;
-        type ApiResultVarFn = unsafe extern "system" fn(*mut i8) -> i16;
-        type ApiErrorCodeFn = unsafe extern "system" fn() -> i16;
-        type ApiErrorTextFn = unsafe extern "system" fn(*mut i8, i16) -> i16;
+            unsafe extern "system" fn(u32, *mut i8, *const i8, u16, *const i8) -> i32;
+        type ApiResultVarFn = unsafe extern "system" fn(u32, *mut i8) -> i32;
+        type ApiErrorCodeFn = unsafe extern "system" fn(u32) -> i32;
+        type ApiErrorTextFn = unsafe extern "system" fn(u32, *mut i8, i32);
 
-        let api_init: Result<libloading::Symbol<ApiInitFn>, _> =
-            lib.get(b"__apiInit").or_else(|_| lib.get(b"apiInit")).or_else(|_| lib.get(b"api64Init"));
-        let api_end: Result<libloading::Symbol<ApiEndFn>, _> =
-            lib.get(b"__apiEnd").or_else(|_| lib.get(b"apiEnd")).or_else(|_| lib.get(b"api64End"));
-        let api_job: Result<libloading::Symbol<ApiJobFn>, _> =
-            lib.get(b"__apiJob").or_else(|_| lib.get(b"apiJob")).or_else(|_| lib.get(b"api64Job"));
-        let api_state: Result<libloading::Symbol<ApiStateFn>, _> =
-            lib.get(b"__apiState").or_else(|_| lib.get(b"apiState")).or_else(|_| lib.get(b"api64State"));
-        let api_result_sets: Result<libloading::Symbol<ApiResultSetsFn>, _> = lib
-            .get(b"__apiResultSets")
-            .or_else(|_| lib.get(b"apiResultSets"))
-            .or_else(|_| lib.get(b"api64ResultSets"));
-        let api_result_number: Result<libloading::Symbol<ApiResultNumberFn>, _> = lib
-            .get(b"__apiResultNumber")
-            .or_else(|_| lib.get(b"apiResultNumber"))
-            .or_else(|_| lib.get(b"api64ResultNumber"));
-        let api_result_name: Result<libloading::Symbol<ApiResultNameFn>, _> = lib
-            .get(b"__apiResultName")
-            .or_else(|_| lib.get(b"apiResultName"))
-            .or_else(|_| lib.get(b"api64ResultName"));
-        let api_result_text: Result<libloading::Symbol<ApiResultTextFn>, _> = lib
-            .get(b"__apiResultText")
-            .or_else(|_| lib.get(b"apiResultText"))
-            .or_else(|_| lib.get(b"api64ResultText"));
-        let api_result_var: Result<libloading::Symbol<ApiResultVarFn>, _> = lib
-            .get(b"__apiResultVar")
-            .or_else(|_| lib.get(b"apiResultVar"))
-            .or_else(|_| lib.get(b"api64ResultVar"));
-        let api_error_code: Result<libloading::Symbol<ApiErrorCodeFn>, _> = lib
-            .get(b"__apiErrorCode")
-            .or_else(|_| lib.get(b"apiErrorCode"))
-            .or_else(|_| lib.get(b"api64ErrorCode"));
-        let api_error_text: Result<libloading::Symbol<ApiErrorTextFn>, _> = lib
-            .get(b"__apiErrorText")
-            .or_else(|_| lib.get(b"apiErrorText"))
-            .or_else(|_| lib.get(b"api64ErrorText"));
+        let api_init: Result<libloading::Symbol<ApiInitFn>, _> = lib.get(b"__apiInit");
+        let api_end: Result<libloading::Symbol<ApiEndFn>, _> = lib.get(b"__apiEnd");
+        let api_job: Result<libloading::Symbol<ApiJobFn>, _> = lib.get(b"__apiJob");
+        let api_state: Result<libloading::Symbol<ApiStateFn>, _> = lib.get(b"__apiState");
+        let api_result_sets: Result<libloading::Symbol<ApiResultSetsFn>, _> =
+            lib.get(b"__apiResultSets");
+        let api_result_number: Result<libloading::Symbol<ApiResultNumberFn>, _> =
+            lib.get(b"__apiResultNumber");
+        let api_result_name: Result<libloading::Symbol<ApiResultNameFn>, _> =
+            lib.get(b"__apiResultName");
+        let api_result_text: Result<libloading::Symbol<ApiResultTextFn>, _> =
+            lib.get(b"__apiResultText");
+        let api_result_var: Result<libloading::Symbol<ApiResultVarFn>, _> =
+            lib.get(b"__apiResultVar");
+        let api_error_code: Result<libloading::Symbol<ApiErrorCodeFn>, _> =
+            lib.get(b"__apiErrorCode");
+        let api_error_text: Result<libloading::Symbol<ApiErrorTextFn>, _> =
+            lib.get(b"__apiErrorText");
 
         let (Ok(init_fn), Ok(end_fn), Ok(job_fn), Ok(state_fn)) =
             (api_init, api_end, api_job, api_state)
@@ -373,7 +360,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
             );
         };
 
-        if init_fn() == APIFALSE {
+        let mut handle: u32 = 0;
+        if init_fn(&mut handle) == APIFALSE {
             return build_simulated_response(
                 clean_sgbd,
                 job,
@@ -388,46 +376,36 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
         let c_para = CString::new(args).unwrap_or_default();
         let c_result = CString::new("").unwrap_or_default();
 
-        let dispatched = job_fn(
+        job_fn(
+            handle,
             c_ecu.as_ptr(),
             c_job.as_ptr(),
             c_para.as_ptr(),
             c_result.as_ptr(),
         );
 
-        if dispatched == APIFALSE {
-            end_fn();
-            return build_simulated_response(
-                clean_sgbd,
-                job,
-                args,
-                start.elapsed().as_millis() as u64,
-                timestamp,
-            );
-        }
-
-        // Poll apiState() while APIBUSY (1) until APIREADY (0) or error
-        let mut st = state_fn();
+        // Poll __apiState(handle) while APIBUSY (0) until APIREADY (1) or error
+        let mut st = state_fn(handle);
         let mut loops = 0;
         while st == APIBUSY && loops < 150 {
             std::thread::sleep(Duration::from_millis(10));
-            st = state_fn();
+            st = state_fn(handle);
             loops += 1;
         }
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
         if st == APIREADY {
-            let mut sets: i16 = 1;
+            let mut sets: u16 = 1;
             if let Ok(sets_fn) = &api_result_sets {
-                let _ = sets_fn(&mut sets);
+                let _ = sets_fn(handle, &mut sets);
             }
 
             let mut fields = Vec::new();
 
             if let Ok(var_fn) = &api_result_var {
                 let mut var_buf = vec![0i8; 128];
-                if var_fn(var_buf.as_mut_ptr()) == APITRUE {
+                if var_fn(handle, var_buf.as_mut_ptr()) != APIFALSE {
                     let var_str = CStr::from_ptr(var_buf.as_ptr()).to_string_lossy().into_owned();
                     if !var_str.is_empty() {
                         fields.push(ApiResultField {
@@ -448,11 +426,11 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
             {
                 let empty_fmt = CString::new("").unwrap_or_default();
                 for s in 0..=sets {
-                    let mut num_results: i16 = 0;
-                    if num_fn(&mut num_results, s) == APITRUE {
+                    let mut num_results: u16 = 0;
+                    if num_fn(handle, &mut num_results, s) != APIFALSE {
                         for r in 1..=num_results {
                             let mut rname_buf = vec![0i8; 128];
-                            if name_fn(rname_buf.as_mut_ptr(), r, s) == APITRUE {
+                            if name_fn(handle, rname_buf.as_mut_ptr(), r, s) != APIFALSE {
                                 let rname = CStr::from_ptr(rname_buf.as_ptr())
                                     .to_string_lossy()
                                     .into_owned();
@@ -460,11 +438,12 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                                     let c_rname = CString::new(rname.clone()).unwrap_or_default();
                                     let mut rtext_buf = vec![0i8; 1024];
                                     let val = if text_fn(
+                                        handle,
                                         rtext_buf.as_mut_ptr(),
                                         c_rname.as_ptr(),
                                         s,
                                         empty_fmt.as_ptr(),
-                                    ) == APITRUE
+                                    ) != APIFALSE
                                     {
                                         CStr::from_ptr(rtext_buf.as_ptr())
                                             .to_string_lossy()
@@ -474,8 +453,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                                     };
                                     let unit = infer_unit_from_name(&rname, &val);
                                     fields.push(ApiResultField {
-                                        set_index: s,
-                                        field_index: r,
+                                        set_index: s as i16,
+                                        field_index: r as i16,
                                         english_label: translate_ediabas_key(&rname),
                                         name: rname,
                                         value: val,
@@ -489,7 +468,7 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                 }
             }
 
-            end_fn();
+            end_fn(handle);
 
             if fields.is_empty() {
                 return build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp);
@@ -506,7 +485,7 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                 job: job.to_string(),
                 args: args.to_string(),
                 status: job_status,
-                result_sets: sets,
+                result_sets: sets as i16,
                 duration_ms,
                 fields,
                 raw_tx_hex: format!("68 12 F1 22 {} [API64 LIVE]", job),
@@ -517,13 +496,13 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                 timestamp,
             }
         } else {
-            let _err_code = api_error_code.map(|f| f()).unwrap_or(-1);
+            let _err_code = api_error_code.map(|f| f(handle)).unwrap_or(-1);
             let mut err_buf = vec![0i8; 256];
             if let Ok(err_txt_fn) = api_error_text {
-                let _ = err_txt_fn(err_buf.as_mut_ptr(), 255);
+                err_txt_fn(handle, err_buf.as_mut_ptr(), 255);
             }
             let _err_text = CStr::from_ptr(err_buf.as_ptr()).to_string_lossy().into_owned();
-            end_fn();
+            end_fn(handle);
 
             // Seamless fallback to rich offline simulation when interface/vehicle is disconnected
             build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp)

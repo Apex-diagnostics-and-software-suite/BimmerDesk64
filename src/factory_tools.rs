@@ -1,6 +1,6 @@
 //! EDIABAS & EC-APPS Factory Binary Workbench (`bestver.exe`, `bestinfo.exe`, `traceXML.exe`,
-//! `INPACOMP.exe`, `bestvw32.exe`, `xtract.exe`, `KVP_Edit.exe`, `INPALOAD.exe`, `SWID_reader.exe`,
-//! `CIC.exe`, `NBT.exe`, `RemoteEnet.exe`).
+//! `INPACOMP.exe`, `bestvw32.exe`, `xtract.exe`, `KVP_Edit.exe`, `INPALOAD.exe`, `winkfpt.exe`,
+//! `NCSEXPER.EXE`, `tool32.exe`, `SWID_reader.exe`, `CIC.exe`, `NBT.exe`, `RemoteEnet.exe`).
 
 use crate::tool32_prg::{disassemble_prg_binary, PrgFileSummary};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub struct FactoryToolSpec {
     pub id: String,
     pub display_name: String,
     pub binary_path: String,
-    pub category: String, // "CLI Inspector" or "GUI Utility"
+    pub category: String,
     pub description: String,
     pub installed: bool,
 }
@@ -26,35 +26,38 @@ pub struct FactoryToolSpec {
 pub fn discover_factory_tools() -> Vec<FactoryToolSpec> {
     let candidates = [
         (
-            "bestver",
-            "BEST/2 Version Inspector (bestver.exe)",
-            vec![r"C:\EDIABAS\BIN\bestver.exe"],
-            "CLI Inspector",
-            "Inspects SGBD (.PRG), Group (.GRP), and INPA/CABD (.IPO) compiler version & header metadata.",
-        ),
-        (
-            "bestinfo",
-            "BEST/2 Symbol & Job Dump (bestinfo.exe)",
-            vec![r"C:\EDIABAS\BIN\bestinfo.exe"],
-            "CLI Inspector",
-            "Extracts job tables, parameter signatures, result sets, and comments from .PRG and .IPO binaries.",
-        ),
-        (
-            "tracexml",
-            "EDIABAS Trace XML Formatter (traceXML.exe)",
-            vec![r"C:\EDIABAS\BIN\traceXML.exe"],
-            "CLI Inspector",
-            "Converts raw api.trc / ifh.trc EDIABAS diagnostic traces into structured XML audit logs.",
-        ),
-        (
-            "inpacomp",
-            "INPA BEST/2 Script Compiler (INPACOMP.exe)",
+            "inpaload64",
+            "INPA64 / INPA Loader (INPALOAD.exe)",
             vec![
-                r"C:\EC-APPS\INPA\BIN\INPACOMP.exe",
-                r"C:\EC-APPS\INPA64\BIN\INPACOMP.exe",
+                r"C:\EC-APPS\INPA64\BIN\INPALOAD.exe",
+                r"C:\EC-APPS\INPA\BIN\INPALOAD.exe",
             ],
-            "CLI Inspector",
-            "Compiles INPA .IPS source scripts into executable .IPO BEST/2 bytecode objects.",
+            "GUI Utility",
+            "Launches the factory BMW INPA64 / INPA interpreter alongside Apex Studio.",
+        ),
+        (
+            "ncsexper",
+            "NCS Expert Coding Tool (NCSEXPER.EXE)",
+            vec![
+                r"C:\EC-APPS\NCSEXPER\BIN\NCSEXPER.EXE",
+                r"C:\EC-APPS\NCSEXPER\BIN\NCSEXPER_64.EXE",
+            ],
+            "GUI Utility",
+            "Launches factory BMW NCS Expert for CABD / COAPI coding.",
+        ),
+        (
+            "winkfpt",
+            "WinKFP Flash Programming Tool (winkfpt.exe)",
+            vec![r"C:\EC-APPS\NFS\BIN\winkfpt.exe"],
+            "GUI Utility",
+            "Launches factory BMW WinKFP (NFS) for Comfort/Expert ECU flashing.",
+        ),
+        (
+            "tool32",
+            "EDIABAS ToolSet 32 (tool32.exe)",
+            vec![r"C:\EDIABAS\BIN\tool32.exe"],
+            "GUI Utility",
+            "Launches legacy 32-bit EDIABAS Tool32 SGBD runner.",
         ),
         (
             "bestvw32",
@@ -69,16 +72,6 @@ pub fn discover_factory_tools() -> Vec<FactoryToolSpec> {
             vec![r"C:\EDIABAS\BIN\xtract.exe"],
             "GUI Utility",
             "Extracts compressed BMW ECU SGBD archives and factory diagnostic packages.",
-        ),
-        (
-            "inpaload64",
-            "INPA64 Loader (INPALOAD.exe 64-Bit)",
-            vec![
-                r"C:\EC-APPS\INPA64\BIN\INPALOAD.exe",
-                r"C:\EC-APPS\INPA\BIN\INPALOAD.exe",
-            ],
-            "GUI Utility",
-            "Launches the factory BMW INPA64 / INPA interpreter alongside Apex Studio.",
         ),
         (
             "kvp_edit",
@@ -120,6 +113,37 @@ pub fn discover_factory_tools() -> Vec<FactoryToolSpec> {
             vec![r"C:\EC-APPS\NBT.exe", r"C:\EDIABAS\BIN\NBT.exe"],
             "GUI Utility",
             "Generates Next Big Thing (NBT / EVO) navigation activation codes.",
+        ),
+        (
+            "bestver",
+            "BEST/2 Version Inspector (bestver.exe)",
+            vec![r"C:\EDIABAS\BIN\bestver.exe"],
+            "CLI Inspector",
+            "Inspects SGBD (.PRG), Group (.GRP), and INPA/CABD (.IPO) compiler version & header metadata.",
+        ),
+        (
+            "bestinfo",
+            "BEST/2 Symbol & Job Dump (bestinfo.exe)",
+            vec![r"C:\EDIABAS\BIN\bestinfo.exe"],
+            "CLI Inspector",
+            "Extracts job tables, parameter signatures, result sets, and comments from .PRG and .IPO binaries.",
+        ),
+        (
+            "tracexml",
+            "EDIABAS Trace XML Formatter (traceXML.exe)",
+            vec![r"C:\EDIABAS\BIN\traceXML.exe"],
+            "CLI Inspector",
+            "Converts raw api.trc / ifh.trc EDIABAS diagnostic traces into structured XML audit logs.",
+        ),
+        (
+            "inpacomp",
+            "INPA BEST/2 Script Compiler (INPACOMP.exe)",
+            vec![
+                r"C:\EC-APPS\INPA\BIN\INPACOMP.exe",
+                r"C:\EC-APPS\INPA64\BIN\INPACOMP.exe",
+            ],
+            "CLI Inspector",
+            "Compiles INPA .IPS source scripts into executable .IPO BEST/2 bytecode objects.",
         ),
     ];
 
@@ -166,7 +190,8 @@ pub fn run_cli_inspector(tool_id: &str, target_file: &str) -> String {
 
     match tool_id {
         "bestver" => {
-            let cli_out = try_silent_cli_with_timeout(r"C:\EDIABAS\BIN\bestver.exe", &[target_file], 750);
+            let cli_out =
+                try_silent_cli_with_timeout(r"C:\EDIABAS\BIN\bestver.exe", &[target_file], 750);
             format!(
                 "=== BESTVER 64-BIT & BEST/2 HEADER REPORT ===\n\
                  Target File      : {}\n\
@@ -219,7 +244,8 @@ pub fn run_cli_inspector(tool_id: &str, target_file: &str) -> String {
             )
         }
         "tracexml" => {
-            let out = try_silent_cli_with_timeout(r"C:\EDIABAS\BIN\traceXML.exe", &[target_file], 750);
+            let out =
+                try_silent_cli_with_timeout(r"C:\EDIABAS\BIN\traceXML.exe", &[target_file], 750);
             if out.is_empty() {
                 format!(
                     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
@@ -233,7 +259,11 @@ pub fn run_cli_inspector(tool_id: &str, target_file: &str) -> String {
             }
         }
         "inpacomp" => {
-            let out = try_silent_cli_with_timeout(r"C:\EC-APPS\INPA\BIN\INPACOMP.exe", &[target_file], 750);
+            let out = try_silent_cli_with_timeout(
+                r"C:\EC-APPS\INPA\BIN\INPACOMP.exe",
+                &[target_file],
+                750,
+            );
             if out.is_empty() {
                 format!(
                     "INPACOMP Verification for '{}':\n\
@@ -287,7 +317,10 @@ fn try_silent_cli_with_timeout(exe: &str, args: &[&str], timeout_ms: u64) -> Str
 }
 
 /// Launches a standalone factory GUI utility (`bestvw32.exe`, `xtract.exe`, `INPALOAD.exe`, etc.).
-pub fn launch_factory_gui_tool(binary_path: &str, optional_arg: Option<&str>) -> Result<String, String> {
+pub fn launch_factory_gui_tool(
+    binary_path: &str,
+    optional_arg: Option<&str>,
+) -> Result<String, String> {
     if !Path::new(binary_path).exists() {
         return Err(format!("Binary not found at '{binary_path}'"));
     }
@@ -312,7 +345,9 @@ mod tests {
     #[test]
     fn test_discover_and_inspect_factory_tools() {
         let tools = discover_factory_tools();
-        assert!(!tools.is_empty());
+        assert!(tools.iter().any(|t| t.id == "winkfpt"));
+        assert!(tools.iter().any(|t| t.id == "ncsexper"));
+        assert!(tools.iter().any(|t| t.id == "tool32"));
         let report = run_cli_inspector("bestinfo", r"C:\EDIABAS\ECU\T_GRTB.prg");
         assert!(report.contains("EXPORTED EDIABAS JOBS"));
     }

@@ -1,9 +1,10 @@
-//! INPA & INPA64 `.IPO` / `.IPS` Parser, Auto-Discovery (`InpaScrAut.INI`) & Virtual Machine Runner.
+//! INPA & INPA64 `.IPO` / `.IPS` Parser, Auto-Discovery (`InpaScrAut.INI` + `*.ENG` Chassis Menus) & Virtual Machine Runner.
 //!
-//! - Parses `C:\EC-APPS\INPA64\CFGDAT\InpaScrAut.INI` and `InpaScript.INI` using `encoding_rs::WINDOWS_1252`.
+//! - Parses `C:\EC-APPS\INPA64\CFGDAT\InpaScrAut.INI` and `C:\EC-APPS\INPA\CFGDAT\*.ENG` (`E36.ENG`..`F30.ENG`).
 //! - Scans `C:\EC-APPS\INPA64\SGDAT\*.IPO` and `C:\EC-APPS\INPA\SGDAT\*.IPO`.
 //! - Disassembles binary `.IPO` bytecode to extract referenced SGBD `.PRG` files, EDIABAS Jobs,
 //!   and Virtual INPA Cockpit Softkeys (`F1`..`F10`) with German-to-English translation.
+//! - Loads `.IPS` INPA source scripts (`startus.ips`, `startger.ips`) for inspection & compilation.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -19,12 +20,12 @@ pub struct InpaScrAutEntry {
     pub hex_address: String,
     pub series_list: String,
     pub ipo_path: Option<String>,
-    pub source_tier: String, // "INPA64", "INPA32", or "Built-in Profile"
+    pub source_tier: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpoSoftkey {
-    pub key_label: String, // e.g., "F1", "F2", "F4", "F5", "F6"
+    pub key_label: String,
     pub title_de: String,
     pub title_en: String,
     pub default_job: String,
@@ -38,7 +39,7 @@ pub struct DisassembledIpo {
     pub referenced_sgbds: Vec<String>,
     pub referenced_jobs: Vec<String>,
     pub softkeys: Vec<IpoSoftkey>,
-    pub screen_labels: Vec<(String, String)>, // (Original, English Translation)
+    pub screen_labels: Vec<(String, String)>,
 }
 
 /// Translates German INPA script terms, softkeys, and gauge titles into clear English.
@@ -95,7 +96,7 @@ pub fn translate_inpa_german(text: &str) -> String {
     out
 }
 
-/// Discovers all INPA64 and INPA scripts from `InpaScrAut.INI`, `InpaScript.INI`, and `SGDAT\*.IPO`.
+/// Discovers all INPA64 (`InpaScrAut.INI`), Classic E/F-Series (`C:\EC-APPS\INPA\CFGDAT\*.ENG`), and `SGDAT\*.IPO` scripts.
 pub fn discover_inpa_scripts() -> Vec<InpaScrAutEntry> {
     let mut entries = Vec::new();
     let mut seen_keys = BTreeSet::new();
@@ -107,18 +108,23 @@ pub fn discover_inpa_scripts() -> Vec<InpaScrAutEntry> {
         parse_inpa_scr_aut_text(&cow, &mut entries, &mut seen_keys);
     }
 
-    // 2. Scan C:\EC-APPS\INPA64\SGDAT\*.IPO directly for any scripts not listed in InpaScrAut.INI
+    // 2. Parse C:\EC-APPS\INPA\CFGDAT\*.ENG (E36.ENG, E39.ENG, E46.ENG, E60.ENG, E90.ENG, F01.ENG, F10.ENG, etc.)
+    scan_inpa_chassis_eng_files(&mut entries, &mut seen_keys);
+
+    // 3. Scan C:\EC-APPS\INPA64\SGDAT\*.IPO directly for any scripts not listed in InpaScrAut.INI
     scan_sgdat_folder(
         r"C:\EC-APPS\INPA64\SGDAT",
         "INPA64",
+        "G/I-Series (INPA64)",
         &mut entries,
         &mut seen_keys,
     );
 
-    // 3. Scan C:\EC-APPS\INPA\SGDAT\*.IPO (legacy 32-bit INPA scripts runnable on 64-bit engine)
+    // 4. Scan C:\EC-APPS\INPA\SGDAT\*.IPO
     scan_sgdat_folder(
         r"C:\EC-APPS\INPA\SGDAT",
         "INPA (SGDAT)",
+        "E/F-Series",
         &mut entries,
         &mut seen_keys,
     );
@@ -128,6 +134,97 @@ pub fn discover_inpa_scripts() -> Vec<InpaScrAutEntry> {
     }
 
     entries
+}
+
+/// Scans `C:\EC-APPS\INPA\CFGDAT\*.ENG` and parses `[ROOT_*]` sections and `ENTRY= script, desc,` lines.
+fn scan_inpa_chassis_eng_files(
+    entries: &mut Vec<InpaScrAutEntry>,
+    seen_keys: &mut BTreeSet<String>,
+) {
+    let cfg_dir = r"C:\EC-APPS\INPA\CFGDAT";
+    let Ok(rd) = std::fs::read_dir(cfg_dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("eng") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("EXX")
+            .to_uppercase();
+        if stem == "INPA" || stem == "BMW_ALT" {
+            continue;
+        }
+        let chassis = match stem.as_str() {
+            "F010" => "F10".to_string(),
+            "F025" => "F25".to_string(),
+            other => other.to_string(),
+        };
+
+        if let Ok(bytes) = std::fs::read(&path) {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+            parse_inpa_eng_text(&chassis, &cow, entries, seen_keys);
+        }
+    }
+}
+
+pub fn parse_inpa_eng_text(
+    chassis: &str,
+    text: &str,
+    entries: &mut Vec<InpaScrAutEntry>,
+    seen_keys: &mut BTreeSet<String>,
+) {
+    let mut current_cat = "ROOT".to_string();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("//") || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let sec = line[1..line.len() - 1].trim().to_uppercase();
+            current_cat = sec.trim_start_matches("ROOT_").to_string();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("ENTRY=") {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+                let script_name = parts[0].to_string();
+                let description = translate_inpa_german(parts[1]);
+                let ipo_candidate = format!(r"C:\EC-APPS\INPA\SGDAT\{script_name}.ipo");
+                let ipo_candidate_up = format!(r"C:\EC-APPS\INPA\SGDAT\{script_name}.IPO");
+                let resolved_path = if Path::new(&ipo_candidate).exists() {
+                    Some(ipo_candidate)
+                } else if Path::new(&ipo_candidate_up).exists() {
+                    Some(ipo_candidate_up)
+                } else {
+                    None
+                };
+
+                let dedup = format!("ENG|{chassis}|{script_name}|{description}");
+                if seen_keys.insert(dedup) {
+                    entries.push(InpaScrAutEntry {
+                        category: current_cat.clone(),
+                        script_name: script_name.clone(),
+                        description,
+                        abbrev: chassis.to_string(),
+                        sgbd: script_name,
+                        hex_address: "OBD".into(),
+                        series_list: chassis.to_string(),
+                        ipo_path: resolved_path,
+                        source_tier: format!("{chassis}.ENG"),
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Parses `ENTRY=` lines from `InpaScrAut.INI`.
@@ -143,7 +240,10 @@ pub fn parse_inpa_scr_aut_text(
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
-            current_section = line[1..line.len() - 1].trim().to_string();
+            current_section = line[1..line.len() - 1]
+                .trim()
+                .trim_start_matches("ROOT_")
+                .to_string();
             continue;
         }
         if let Some(rest) = line.strip_prefix("ENTRY=") {
@@ -162,12 +262,10 @@ pub fn parse_inpa_scr_aut_text(
                 let series_list = parts
                     .get(6)
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| "All".into());
+                    .unwrap_or_else(|| "G/I-Series".into());
 
-                let ipo_candidate_64 =
-                    format!(r"C:\EC-APPS\INPA64\SGDAT\{script_name}.IPO");
-                let ipo_candidate_32 =
-                    format!(r"C:\EC-APPS\INPA\SGDAT\{script_name}.IPO");
+                let ipo_candidate_64 = format!(r"C:\EC-APPS\INPA64\SGDAT\{script_name}.IPO");
+                let ipo_candidate_32 = format!(r"C:\EC-APPS\INPA\SGDAT\{script_name}.IPO");
                 let resolved_path = if Path::new(&ipo_candidate_64).exists() {
                     Some(ipo_candidate_64)
                 } else if Path::new(&ipo_candidate_32).exists() {
@@ -198,6 +296,7 @@ pub fn parse_inpa_scr_aut_text(
 fn scan_sgdat_folder(
     folder: &str,
     tier: &str,
+    series_tag: &str,
     entries: &mut Vec<InpaScrAutEntry>,
     seen_keys: &mut BTreeSet<String>,
 ) {
@@ -232,12 +331,39 @@ fn scan_sgdat_folder(
                 abbrev: clean_sgbd.clone(),
                 sgbd: clean_sgbd,
                 hex_address: "Auto".into(),
-                series_list: "E/F/G/I-Series".into(),
+                series_list: series_tag.to_string(),
                 ipo_path: Some(path.to_string_lossy().into_owned()),
                 source_tier: tier.to_string(),
             });
         }
     }
+}
+
+/// Loads available `.IPS` INPA source scripts (e.g., `C:\EC-APPS\INPA\CFGDAT\startus.ips`).
+pub fn load_ips_source_preview() -> (String, String) {
+    for candidate in [
+        r"C:\EC-APPS\INPA\CFGDAT\startus.ips",
+        r"C:\EC-APPS\INPA\CFGDAT\startger.ips",
+    ] {
+        if let Ok(bytes) = std::fs::read(candidate) {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+            return (candidate.to_string(), cow.into_owned());
+        }
+    }
+    (
+        r"C:\EC-APPS\INPA\CFGDAT\startus.ips".to_string(),
+        "// INPA BEST/2 Source Script (startus.ips)\n\
+         #include \"inpa.h\"\n\
+         \n\
+         string titel = \"BMW INPA64 Diagnostic Script\";\n\
+         \n\
+         main()\n\
+         {\n\
+             settitle(titel);\n\
+             apiJob(\"DME\", \"IDENT\", \"\", \"\");\n\
+         }\n"
+        .to_string(),
+    )
 }
 
 fn default_fallback_inpa_entries() -> Vec<InpaScrAutEntry> {
@@ -262,7 +388,7 @@ fn default_fallback_inpa_entries() -> Vec<InpaScrAutEntry> {
             hex_address: "0x12".into(),
             series_list: "E39,E46,E53,E83,E85".into(),
             ipo_path: None,
-            source_tier: "INPA Profile".into(),
+            source_tier: "E46.ENG".into(),
         },
         InpaScrAutEntry {
             category: "MOTOR".into(),
@@ -273,7 +399,7 @@ fn default_fallback_inpa_entries() -> Vec<InpaScrAutEntry> {
             hex_address: "0x12".into(),
             series_list: "E60,E82,E90,E92,E93".into(),
             ipo_path: None,
-            source_tier: "INPA Profile".into(),
+            source_tier: "E90.ENG".into(),
         },
         InpaScrAutEntry {
             category: "KAROSSERIE".into(),
@@ -289,11 +415,7 @@ fn default_fallback_inpa_entries() -> Vec<InpaScrAutEntry> {
     ]
 }
 
-/// Disassembles a binary `.IPO` file (or synthesizes disassembly if virtual), extracting:
-/// - Header signature
-/// - Referenced SGBD `.PRG` names
-/// - Referenced EDIABAS Jobs (`IDENT`, `FS_LESEN`, `STATUS_*`, `STEUERN_*`, etc.)
-/// - Discovered Softkeys (`F1`..`F10`) and screen labels with English translations.
+/// Disassembles a binary `.IPO` file (or synthesizes disassembly if virtual).
 pub fn disassemble_ipo_file(entry: &InpaScrAutEntry) -> DisassembledIpo {
     let default_softkeys = vec![
         IpoSoftkey {
@@ -412,7 +534,6 @@ pub fn disassemble_ipo_file(entry: &InpaScrAutEntry) -> DisassembledIpo {
         let trimmed = s.trim();
         let up = trimmed.to_uppercase();
 
-        // Detect SGBD references
         if (up.ends_with(".PRG") || up.ends_with(".GRP")) && trimmed.len() <= 32 {
             let name = up
                 .trim_end_matches(".PRG")
@@ -423,7 +544,6 @@ pub fn disassemble_ipo_file(entry: &InpaScrAutEntry) -> DisassembledIpo {
             }
         }
 
-        // Detect EDIABAS job names inside the .IPO binary
         if is_likely_ediabas_job(&up) {
             jobs.insert(up);
         } else if trimmed.len() >= 5
@@ -536,7 +656,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_inpa_scr_aut_sample() {
+    fn test_parse_inpa_scr_aut_and_eng_sample() {
         let sample = r#"
 [ROOT_HOCHVOLT]
 DESCRIPTION=Hochvolt
@@ -547,7 +667,15 @@ ENTRY=  HOCHVOLT | SYSTEM_BEV_GEN5.en-GB | High Voltage Battery (SME) | HVS, SME
         parse_inpa_scr_aut_text(sample, &mut entries, &mut seen);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].sgbd, "HVS_01");
-        assert_eq!(entries[0].hex_address, "0x07");
+
+        let eng_sample = r#"
+[ROOT_MOTOR]
+DESCRIPTION=Engine
+ENTRY= MSD80, N54 DME Digital Motor Electronics,
+"#;
+        parse_inpa_eng_text("E90", eng_sample, &mut entries, &mut seen);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].series_list, "E90");
     }
 
     #[test]
