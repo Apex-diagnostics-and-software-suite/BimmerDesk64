@@ -60,6 +60,7 @@ enum StudioTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InpaSubTab {
     QuickActions,
+    Activations,
     LiveGauges,
     ScriptInspector,
 }
@@ -144,6 +145,13 @@ struct ApexEdiabasStudioApp {
     inpa_custom_args: String,
     ips_source_path: String,
     ips_source_code: String,
+
+    // Component Activations & Testing (INPA Ansteuerung / F6)
+    act_category: String,
+    act_custom_sgbd: String,
+    act_custom_job: String,
+    act_custom_arg: String,
+    act_last_executed: Option<String>,
 
     // Tab 2: NCS Expert Visual Coding & FA Studio
     ncs_sub_tab: NcsSubTab,
@@ -302,6 +310,11 @@ impl ApexEdiabasStudioApp {
             inpa_custom_args: String::new(),
             ips_source_path,
             ips_source_code,
+            act_category: "DME".into(),
+            act_custom_sgbd: "ms430ds0".into(),
+            act_custom_job: "STEUERN_ELEKTROLUEFTER".into(),
+            act_custom_arg: "50".into(),
+            act_last_executed: None,
             ncs_sub_tab: if matches!(ncs_selected_chassis.as_str(), "E39" | "E46" | "E38" | "E53" | "E36") {
                 NcsSubTab::FaDecoder
             } else {
@@ -395,6 +408,8 @@ impl ApexEdiabasStudioApp {
 
         let candidate_jobs: &[&str] = match sgbd_clean.as_str() {
             "ms410ds3" => &[
+                "STATUS_ANALOG",
+                "STATUS_MESSWERTE",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
@@ -403,6 +418,8 @@ impl ApexEdiabasStudioApp {
                 "STATUS_GESCHWINDIGKEIT",
             ],
             "ms420ds0" => &[
+                "STATUS_ANALOG",
+                "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
@@ -411,26 +428,34 @@ impl ApexEdiabasStudioApp {
                 "STATUS_GESCHWINDIGKEIT",
             ],
             "ms430ds0" => &[
+                "STATUS_ANALOG",
                 "STATUS_MESSWERTEBLOCK",
+                "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
             ],
             "d50m57" => &[
+                "STATUS_ANALOG",
+                "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_KUEHLMITTELTEMPERATUR",
                 "STATUS_BATTERIESPANNUNG",
                 "STATUS_FAHRGESCHWINDIGKEIT",
             ],
             "me72" => &[
+                "STATUS_ANALOG",
+                "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
                 "STATUS_DKP_WINKEL",
             ],
             _ => &[
-                "STATUS_MESSWERTBLOCK_1",
                 "STATUS_ANALOG",
+                "STATUS_MESSWERTBLOCK_1",
+                "STATUS_MESSWERTEBLOCK",
+                "STATUS_LESEN",
                 "STATUS_MOTORDREHZAHL",
             ],
         };
@@ -442,10 +467,12 @@ impl ApexEdiabasStudioApp {
         let resp = execute_api64_job(&sgbd_clean, job, "", self.force_simulation);
 
         let parse_num = |val: &str| -> Option<f32> {
-            if let Ok(v) = val.trim().parse::<f32>() {
+            let clean = val.trim().replace(',', ".");
+            if let Ok(v) = clean.parse::<f32>() {
                 return Some(v);
             }
-            let num_part: String = val.trim().chars()
+            let num_part: String = clean
+                .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
                 .collect();
             num_part.parse::<f32>().ok()
@@ -456,17 +483,17 @@ impl ApexEdiabasStudioApp {
             if let Some(num) = parse_num(&f.value) {
                 if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
                     self.live_rpm = num;
-                } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") {
+                } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") || name.contains("TMOT") {
                     self.live_coolant = num;
-                } else if name.contains("UBATT") || name.contains("SPANNUNG") || name.contains("VOLT") {
+                } else if name.contains("UBATT") || name.contains("SPANNUNG") || name.contains("VOLT") || name.contains("BATTERIE") {
                     self.live_batt_volt = num;
-                } else if name.contains("DKP") || name.contains("DK_WINKEL") || name.contains("TPS") {
+                } else if name.contains("DKP") || name.contains("DK_WINKEL") || name.contains("TPS") || name.contains("DROSS") {
                     self.live_throttle = num;
-                } else if name.contains("AN_LUFT") || name.contains("IAT") {
+                } else if name.contains("AN_LUFT") || name.contains("IAT") || name.contains("TANS") || name.contains("LUFTTEMP") {
                     self.live_iat = num;
-                } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") {
+                } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") || name.contains("VFZ") {
                     self.live_speed = num;
-                } else if name.contains("OEL") || name.contains("OIL") {
+                } else if name.contains("OEL") || name.contains("OIL") || name.contains("TOEL") {
                     self.live_oil_temp = num;
                 }
             }
@@ -1258,6 +1285,17 @@ impl ApexEdiabasStudioApp {
                     }
                     if defined_tab_button(
                         ui,
+                        self.inpa_sub_tab == InpaSubTab::Activations,
+                        "⚡ Activations & Testing (F6)",
+                    )
+                    .clicked()
+                    {
+                        self.inpa_sub_tab = InpaSubTab::Activations;
+                        self.live_gauges_polling = true;
+                        self.poll_live_gauges(true);
+                    }
+                    if defined_tab_button(
+                        ui,
                         self.inpa_sub_tab == InpaSubTab::LiveGauges,
                         "📈 Live Analog Gauges",
                     )
@@ -1281,6 +1319,7 @@ impl ApexEdiabasStudioApp {
 
                 match self.inpa_sub_tab {
                     InpaSubTab::QuickActions => {
+                        let mut switch_to_activations = false;
                         if let Some(ref dis) = self.disassembled_ipo {
                             ui.label(
                                 RichText::new("Click any diagnostic function below:")
@@ -1302,13 +1341,27 @@ impl ApexEdiabasStudioApp {
                                             )
                                             .clicked()
                                         {
-                                            job_to_run = Some(sk.default_job.clone());
+                                            if sk.key_label == "F6"
+                                                || sk.title_en.contains("Activations")
+                                                || sk.title_de.contains("Steuern")
+                                                || sk.title_de.contains("Ansteuern")
+                                            {
+                                                switch_to_activations = true;
+                                            } else {
+                                                job_to_run = Some(sk.default_job.clone());
+                                            }
                                         }
                                         if i % 2 == 1 {
                                             ui.end_row();
                                         }
                                     }
                                 });
+                        }
+
+                        if switch_to_activations {
+                            self.inpa_sub_tab = InpaSubTab::Activations;
+                            self.live_gauges_polling = true;
+                            self.poll_live_gauges(true);
                         }
 
                         ui.add_space(12.0);
@@ -1360,6 +1413,9 @@ impl ApexEdiabasStudioApp {
                                     }
                                 });
                         }
+                    }
+                    InpaSubTab::Activations => {
+                        self.render_inpa_activations(ui);
                     }
                     InpaSubTab::LiveGauges => {
                         // First-Class Hardware / ICOM A2 Interface Control Card
@@ -1630,6 +1686,1515 @@ impl ApexEdiabasStudioApp {
                 if let Some(job) = job_to_run {
                     let args = self.inpa_custom_args.clone();
                     self.dispatch_job(&target_sgbd, &job, &args);
+                }
+            });
+        });
+    }
+
+    fn run_actuation(&mut self, sgbd: &str, job: &str, args: &str, desc: &str) {
+        crate::debug_log::log_event(
+            "ACTUATION",
+            &format!("Target: {sgbd} | Job: {job} | Args: '{args}' ({desc})"),
+        );
+        self.dispatch_job(sgbd, job, args);
+        self.act_last_executed = Some(format!("{desc} [{job}:{args}] -> {sgbd}"));
+        self.poll_live_gauges(true);
+    }
+
+    fn render_inpa_activations(&mut self, ui: &mut egui::Ui) {
+        // Top status & Interface card
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(18, 26, 40))
+            .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("⚡ Component Activations & Live Testing (INPA Ansteuerung / F6)")
+                            .strong()
+                            .size(14.0)
+                            .color(Color32::WHITE),
+                    );
+                    if self.live_gauges_polling {
+                        status_badge(ui, "● STREAMING TELEMETRY (150ms)", COLOR_SUCCESS);
+                    } else {
+                        status_badge(ui, "○ TELEMETRY STANDBY", COLOR_TEXT_MUTED);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("🛑 STOP ALL ACTUATIONS (STEUERN_ENDE)")
+                                        .color(Color32::WHITE)
+                                        .strong()
+                                        .size(12.0),
+                                )
+                                .fill(COLOR_DANGER),
+                            )
+                            .clicked()
+                        {
+                            let target = self.live_target_sgbd.clone();
+                            self.run_actuation(&target, "STEUERN_ENDE", "", "ALL ACTUATIONS STOPPED");
+                        }
+
+                        let (btn_txt, btn_col) = if self.live_gauges_polling {
+                            ("⏹ Pause Telemetry", COLOR_WARNING)
+                        } else {
+                            ("▶ Stream Telemetry", COLOR_SUCCESS)
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(btn_txt).color(Color32::WHITE).strong().size(12.0),
+                                )
+                                .fill(btn_col),
+                            )
+                            .clicked()
+                        {
+                            self.live_gauges_polling = !self.live_gauges_polling;
+                        }
+
+                        if ui.small_button("🔄 Poll Now").clicked() {
+                            self.poll_live_gauges(true);
+                        }
+                    });
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Engine / Module SGBD:")
+                            .size(12.0)
+                            .color(COLOR_TEXT_SECONDARY),
+                    );
+                    ui.add(egui::TextEdit::singleline(&mut self.live_target_sgbd).desired_width(90.0));
+                    for (sgbd, label) in [
+                        ("ms410ds3", "M52 (MS41)"),
+                        ("ms420ds0", "M52TU (MS42)"),
+                        ("ms430ds0", "M54 (MS43)"),
+                        ("d50m57", "M57 Diesel"),
+                        ("me72", "M62TU V8"),
+                    ] {
+                        if ui.small_button(label).clicked() {
+                            self.live_target_sgbd = sgbd.into();
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Live sensor feedback updates continuously during component actuation.",
+                            )
+                            .size(11.0)
+                            .color(COLOR_TEXT_MUTED),
+                        );
+                    });
+                });
+            });
+
+        ui.add_space(8.0);
+
+        // Compact Live Telemetry Gauges Strip (Authentic INPA F6 Live Feedback)
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("📊 Real-Time Diagnostic Sensor Feedback")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                if self.live_batt_volt < 12.0 && self.live_batt_volt > 1.0 {
+                    status_badge(ui, "⚠️ LOW BATTERY VOLTAGE (< 12.0V)", COLOR_DANGER);
+                }
+            });
+            ui.add_space(6.0);
+
+            // 4-column compact gauges grid
+            egui::Grid::new("act_live_gauges_grid")
+                .num_columns(4)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    // Col 1: RPM
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Engine Speed")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.0} RPM", self.live_rpm))
+                                        .monospace()
+                                        .strong()
+                                        .color(COLOR_ACCENT),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_rpm / 7000.0).clamp(0.0, 1.0))
+                                .fill(COLOR_ACCENT)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    // Col 2: Battery Voltage
+                    ui.vertical(|ui| {
+                        let volt_col = if self.live_batt_volt < 12.0 {
+                            COLOR_WARNING
+                        } else {
+                            COLOR_SUCCESS
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Battery (KL30 / UBATT)")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.2} V", self.live_batt_volt))
+                                        .monospace()
+                                        .strong()
+                                        .color(volt_col),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_batt_volt / 16.0).clamp(0.0, 1.0))
+                                .fill(volt_col)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    // Col 3: Coolant Temp
+                    ui.vertical(|ui| {
+                        let cool_col = if self.live_coolant > 105.0 {
+                            COLOR_DANGER
+                        } else if self.live_coolant > 75.0 {
+                            COLOR_SUCCESS
+                        } else {
+                            COLOR_ACCENT_HOVER
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Coolant Temp")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.1} °C", self.live_coolant))
+                                        .monospace()
+                                        .strong()
+                                        .color(cool_col),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_coolant / 130.0).clamp(0.0, 1.0))
+                                .fill(cool_col)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    // Col 4: Throttle Angle
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Throttle / Pot")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.1} %", self.live_throttle))
+                                        .monospace()
+                                        .strong()
+                                        .color(COLOR_WARNING),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_throttle / 100.0).clamp(0.0, 1.0))
+                                .fill(COLOR_WARNING)
+                                .desired_height(10.0),
+                        );
+                    });
+                    ui.end_row();
+
+                    // Row 2: Oil Temp, Road Speed, Intake Temp, Poll status
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Engine Oil Temp")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.1} °C", self.live_oil_temp))
+                                        .monospace()
+                                        .strong()
+                                        .color(COLOR_SUCCESS),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_oil_temp / 150.0).clamp(0.0, 1.0))
+                                .fill(COLOR_SUCCESS)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Road Speed")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.0} km/h", self.live_speed))
+                                        .monospace()
+                                        .strong()
+                                        .color(COLOR_ACCENT),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_speed / 260.0).clamp(0.0, 1.0))
+                                .fill(COLOR_ACCENT)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Intake Air Temp (IAT)")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.1} °C", self.live_iat))
+                                        .monospace()
+                                        .strong()
+                                        .color(COLOR_TEXT_PRIMARY),
+                                );
+                            });
+                        });
+                        ui.add(
+                            ProgressBar::new((self.live_iat / 80.0).clamp(0.0, 1.0))
+                                .fill(COLOR_TEXT_SECONDARY)
+                                .desired_height(10.0),
+                        );
+                    });
+
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Status")
+                                    .size(11.5)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(ref r) = self.last_response {
+                                    status_badge(
+                                        ui,
+                                        &format!("{} ({}ms)", r.status, r.duration_ms),
+                                        if r.status == "OKAY" {
+                                            COLOR_SUCCESS
+                                        } else {
+                                            COLOR_DANGER
+                                        },
+                                    );
+                                } else {
+                                    status_badge(ui, "NO DATA", COLOR_TEXT_MUTED);
+                                }
+                            });
+                        });
+                    });
+                    ui.end_row();
+                });
+        });
+
+        ui.add_space(10.0);
+
+        // ECU Category Selector Pills
+        ui.horizontal(|ui| {
+            for (cat, label) in [
+                ("DME", "🏎️ DME (Engine)"),
+                ("KOMBI", "📟 KOMBI (Cluster)"),
+                ("IHKA", "❄️ IHKA (Climate)"),
+                ("LCM", "💡 LCM (Lighting)"),
+                ("GM", "🚪 GM / ZKE (Body)"),
+                ("DSC", "🛑 DSC (Brakes)"),
+                ("CUSTOM", "🛠️ Custom Actuator"),
+            ] {
+                let selected = self.act_category == cat;
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .size(12.5)
+                                .strong()
+                                .color(if selected {
+                                    Color32::WHITE
+                                } else {
+                                    COLOR_TEXT_SECONDARY
+                                }),
+                        )
+                        .fill(if selected {
+                            COLOR_ACCENT
+                        } else {
+                            Color32::from_rgb(30, 36, 48)
+                        }),
+                    )
+                    .clicked()
+                {
+                    self.act_category = cat.into();
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        // Render selected category's actuator controls
+        match self.act_category.as_str() {
+            "DME" => self.render_actuators_dme(ui),
+            "KOMBI" => self.render_actuators_kombi(ui),
+            "IHKA" => self.render_actuators_ihka(ui),
+            "LCM" => self.render_actuators_lcm(ui),
+            "GM" => self.render_actuators_gm(ui),
+            "DSC" => self.render_actuators_dsc(ui),
+            _ => self.render_actuators_custom(ui),
+        }
+
+        // Execution feedback card
+        if let Some(ref act_msg) = self.act_last_executed {
+            ui.add_space(10.0);
+            fluent_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("⚡ Latest Actuation Command Result:")
+                            .strong()
+                            .size(12.5)
+                            .color(Color32::WHITE),
+                    );
+                    status_badge(ui, act_msg, COLOR_SUCCESS);
+                });
+            });
+        }
+    }
+
+    fn render_actuators_dme(&mut self, ui: &mut egui::Ui) {
+        let sgbd = self.live_target_sgbd.clone();
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Target DME ECU: {sgbd}"))
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "SIEMENS / BOSCH DME", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Auxiliary Electric Fan
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Auxiliary Electric Fan (E-Lüfter)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_ELEKTROLUEFTER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Controls the PWM auxiliary electric cooling fan speed. Observe battery voltage drop on high duty cycles.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Fan 15%").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_ELEKTROLUEFTER", "15", "Fan 15% Speed");
+                }
+                if ui.button(RichText::new("Fan 50%").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_ELEKTROLUEFTER", "50", "Fan 50% Speed");
+                }
+                if ui.button(RichText::new("Fan 90%").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_ELEKTROLUEFTER", "90", "Fan 90% Speed");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Fan 100% (MAX)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_WARNING),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&sgbd, "STEUERN_ELEKTROLUEFTER", "100", "Fan 100% Max Speed");
+                }
+                if ui.button(RichText::new("Fan OFF (0%)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_ELEKTROLUEFTER", "0", "Fan OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. Fuel Pump Relay
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Fuel Pump Relay (EKP)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_EKP_RELAIS", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Energizes the electric fuel pump relay to pressurize the fuel rail for delivery & pressure tests.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("▶ Fuel Pump ON").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_SUCCESS),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&sgbd, "STEUERN_EKP_RELAIS", "EIN", "Fuel Pump Relay ON");
+                }
+                if ui.button(RichText::new("⏹ Fuel Pump OFF").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_EKP_RELAIS", "AUS", "Fuel Pump Relay OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 3. DISA Intake Manifold Flap
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("DISA Intake Manifold Flap")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_DISA", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Cycles the vacuum-actuated intake manifold resonance flap between short and long runner configurations.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Close Flap (EIN)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_DISA", "EIN", "DISA Flap Close");
+                }
+                if ui.button(RichText::new("Open Flap (AUS)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_DISA", "AUS", "DISA Flap Open");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 4. Tank Vent Valve / Evap Purge
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Tank Venting / Purge Valve (TEV)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_TEV", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Pulses the evaporative emissions canister purge valve into the intake plenum.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Purge Valve ON (Cycle)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_TEV", "EIN", "Purge Valve ON");
+                }
+                if ui.button(RichText::new("Purge Valve OFF").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_TEV", "AUS", "Purge Valve OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 5. Secondary Air Injection Pump
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Secondary Air Injection Pump (SLP)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_SLP_RELAIS", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Activates the secondary air injection pump relay for catalytic converter pre-heating diagnostic testing.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Secondary Air ON").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_SLP_RELAIS", "EIN", "Secondary Air ON");
+                }
+                if ui.button(RichText::new("Secondary Air OFF").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_SLP_RELAIS", "AUS", "Secondary Air OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 6. A/C Compressor Magnetic Clutch Relay
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("A/C Compressor Magnetic Clutch Relay")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_KLIMA_RELAIS", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Engages the A/C compressor clutch coil through the DME engine relay.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Engage Clutch (EIN)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_KLIMA_RELAIS", "EIN", "A/C Clutch Engage");
+                }
+                if ui.button(RichText::new("Disengage Clutch (AUS)").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_KLIMA_RELAIS", "AUS", "A/C Clutch Disengage");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 7. Idle Speed Control Valve (ICV)
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Idle Speed Control Valve (ICV / Leerlaufsteller)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_LEERLAUFSTELLER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Commands specific rotational position on the dual-coil rotary idle air control valve.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Position 30% Open").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_LEERLAUFSTELLER", "30", "ICV 30% Open");
+                }
+                if ui.button(RichText::new("Position 50% Open").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_LEERLAUFSTELLER", "50", "ICV 50% Open");
+                }
+                if ui.button(RichText::new("Return to DME Control").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_ENDE", "", "ICV Reset to Normal");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 8. VANOS Solenoids
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("VANOS Camshaft Solenoids")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_VANOS", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Tests individual variable valve timing solenoid actuation.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Test Intake VANOS").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_VANOS_EINLASS", "EIN", "Intake VANOS Test");
+                }
+                if ui.button(RichText::new("Test Exhaust VANOS").strong()).clicked() {
+                    self.run_actuation(&sgbd, "STEUERN_VANOS_AUSLASS", "EIN", "Exhaust VANOS Test");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_kombi(&mut self, ui: &mut egui::Ui) {
+        let kombi_sgbd = "kombi39".to_string();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Target Cluster SGBD: kombi39 (E39 / E38 / E53)")
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "IKE / KOMBI", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Gauge Sweep
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Instrument Cluster Needle Sweep (Zeigertest)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_ZEIGER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Sweeps analog speedometer, tachometer, coolant temp, fuel, and MPG needles to test stepper motors.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("🏁 Full Needle Sweep (ALL)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_ZEIGER", "ALL", "Cluster Full Needle Sweep");
+                }
+                if ui.button(RichText::new("Speedometer Only").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_ZEIGER", "TACHO", "Speedometer Sweep");
+                }
+                if ui.button(RichText::new("Tachometer Only").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_ZEIGER", "DREHZAHL", "Tachometer Sweep");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. Segment Test
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("LCD Segment & Pixel Matrix Test")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_SEGMENTE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Illuminates all LCD pixel segments on the odometer and check control display to reveal dead pixels.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("All Pixels ON (EIN)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_SEGMENTE", "EIN", "LCD All Segments ON");
+                }
+                if ui.button(RichText::new("Normal Display (AUS)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_SEGMENTE", "AUS", "LCD Segments Normal");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 3. Acoustic Gong
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Acoustic Warning Gong / Chime (Gongtest)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_TON", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Triggers the vehicle chime speaker through different frequency pitches.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Tone T1 (Low 1 kHz)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_TON", "T1", "Gong Tone T1");
+                }
+                if ui.button(RichText::new("Tone T2 (Mid 2 kHz)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_TON", "T2", "Gong Tone T2");
+                }
+                if ui.button(RichText::new("Tone T3 (High Gong)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_TON", "T3", "Gong Tone T3");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 4. Warning Lamps
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Instrument Cluster Warning Lamps")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_KONTROLL_LAMPEN", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Lights all warning indicator LED bulbs (Check Engine, Oil, Battery, Brake, ABS, Airbag).",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("All Lamps ON (EIN)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_KONTROLL_LAMPEN", "EIN", "Warning Lamps ON");
+                }
+                if ui.button(RichText::new("Lamps OFF (AUS)").strong()).clicked() {
+                    self.run_actuation(&kombi_sgbd, "STEUERN_KONTROLL_LAMPEN", "AUS", "Warning Lamps OFF");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_ihka(&mut self, ui: &mut egui::Ui) {
+        let ihka_sgbd = "ihka39".to_string();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Target Climate SGBD: ihka39 (E39 / E53)")
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "IHKA CLIMATE", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Interior Blower Fan
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Interior Blower Fan & Final Stage Resistor (FSR / Igel)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_GEBLAESE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Commands cabin climate blower motor speed to verify hedgehog resistor and fan motor.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Blower 25%").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_GEBLAESE", "25", "Blower Fan 25%");
+                }
+                if ui.button(RichText::new("Blower 50%").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_GEBLAESE", "50", "Blower Fan 50%");
+                }
+                if ui.button(RichText::new("Blower 75%").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_GEBLAESE", "75", "Blower Fan 75%");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Blower 100% (MAX)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_GEBLAESE", "100", "Blower Fan 100%");
+                }
+                if ui.button(RichText::new("Blower OFF (0%)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_GEBLAESE", "0", "Blower Fan OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. Auxiliary Water Pump
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Auxiliary Coolant Water Pump (Zusatzwasserpumpe)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_ZUSATZWASSERPUMPE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Runs the electric auxiliary water pump used for residual cabin heat (REST) and low-RPM heater core circulation.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("▶ Aux Pump ON").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_SUCCESS),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_ZUSATZWASSERPUMPE", "EIN", "Aux Water Pump ON");
+                }
+                if ui.button(RichText::new("⏹ Aux Pump OFF").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_ZUSATZWASSERPUMPE", "AUS", "Aux Water Pump OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 3. A/C Magnetic Compressor Clutch
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("A/C Compressor Clutch")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_KOMPRESSOR", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Commands the IHKA to signal DME for A/C clutch engagement.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Compressor ON (EIN)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_KOMPRESSOR", "EIN", "A/C Compressor ON");
+                }
+                if ui.button(RichText::new("Compressor OFF (AUS)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_KOMPRESSOR", "AUS", "A/C Compressor OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 4. Heater Core Valves
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Heater Core Water Valves (Heizungsventile)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_HEIZUNGSVENTIL", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Opens or closes the left and right engine coolant heater control valves.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Valves Open (Hot Heat)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_HEIZUNGSVENTIL", "EIN", "Heater Valves Open");
+                }
+                if ui.button(RichText::new("Valves Closed (Cold)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_HEIZUNGSVENTIL", "AUS", "Heater Valves Closed");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 5. Defrost Flap
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Defroster Flap Stepper Motor")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_DEFROST_KLAPPE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Drives windshield defrost air distributor flap to full open or closed.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Defrost Flap 100% (Open)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_DEFROST_KLAPPE", "100", "Defrost Flap 100%");
+                }
+                if ui.button(RichText::new("Defrost Flap 0% (Closed)").strong()).clicked() {
+                    self.run_actuation(&ihka_sgbd, "STEUERN_DEFROST_KLAPPE", "0", "Defrost Flap 0%");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_lcm(&mut self, ui: &mut egui::Ui) {
+        let lcm_sgbd = "lcm_iii".to_string();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Target LCM SGBD: lcm_iii (E39 / E38 / E53)")
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "LCM LIGHTING", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Low Beam Headlights
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Low Beam Headlights (Abblendlicht)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_ABBLENDLICHT", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Energizes low beam headlight MOSFET drivers (Halogen / Xenon ballasts).",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Left Low Beam").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_ABBLENDLICHT", "LINKS;EIN", "Left Low Beam ON");
+                }
+                if ui.button(RichText::new("Right Low Beam").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_ABBLENDLICHT", "RECHTS;EIN", "Right Low Beam ON");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Both Low Beams").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_ABBLENDLICHT", "BEIDE;EIN", "Both Low Beams ON");
+                }
+                if ui.button(RichText::new("Beams OFF").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_ABBLENDLICHT", "AUS", "Low Beams OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. High Beam Headlights
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("High Beam Headlights (Fernlicht)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_FERNLICHT", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Activates high beam lamps & Bi-Xenon shutter solenoids.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("High Beams ON").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_FERNLICHT", "EIN", "High Beams ON");
+                }
+                if ui.button(RichText::new("High Beams OFF").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_FERNLICHT", "AUS", "High Beams OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 3. Front Fog Lights
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Front Fog Lights (Nebelscheinwerfer)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_NEBELSCHEINWERFER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Powers lower bumper auxiliary fog illumination lamps.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Fog Lights ON").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_NEBELSCHEINWERFER", "EIN", "Fog Lights ON");
+                }
+                if ui.button(RichText::new("Fog Lights OFF").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_NEBELSCHEINWERFER", "AUS", "Fog Lights OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 4. Turn Indicators & Hazards
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Turn Indicators & Hazard Flashers (Blinker)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_BLINKER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Cycles direction indicator lamps (front, side repeaters, and rear clusters).",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Blink Left").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BLINKER", "LINKS;EIN", "Blink Left");
+                }
+                if ui.button(RichText::new("Blink Right").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BLINKER", "RECHTS;EIN", "Blink Right");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Hazard Flashers").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_WARNING),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BLINKER", "WARN;EIN", "Hazard Flashers ON");
+                }
+                if ui.button(RichText::new("Blinkers OFF").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BLINKER", "AUS", "Blinkers OFF");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 5. Brake Lights
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Brake Lights (Bremslicht)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_BREMSLICHT", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Tests left, right, and center high-mount stop lamps.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Brake Lights ON").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BREMSLICHT", "EIN", "Brake Lights ON");
+                }
+                if ui.button(RichText::new("Brake Lights OFF").strong()).clicked() {
+                    self.run_actuation(&lcm_sgbd, "STEUERN_BREMSLICHT", "AUS", "Brake Lights OFF");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_gm(&mut self, ui: &mut egui::Ui) {
+        let gm_sgbd = "gm3".to_string();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Target Body Module: gm3 (E39 / E38 / E53)")
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "GM3 / ZKE", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Central Locking
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Central Locking Actuators (Zentralverriegelung)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_ZV", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Pulses GM lock and unlock relays to actuate door lock solenoids and fuel flap motor.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("🔒 Lock Vehicle (ZU)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&gm_sgbd, "STEUERN_ZV_ZU", "EIN", "Central Lock (ZU)");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("🔓 Unlock Vehicle (AUF)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_SUCCESS),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&gm_sgbd, "STEUERN_ZV_AUF", "EIN", "Central Unlock (AUF)");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. Power Windows
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Power Window Regulators (Fensterheber)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_FH", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Drives driver and passenger front power window motors up or down.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Driver Window:").strong().size(12.0));
+                if ui.button(RichText::new("Down (AUF)").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VL", "AUF", "Driver Window Down");
+                }
+                if ui.button(RichText::new("Up (ZU)").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VL", "ZU", "Driver Window Up");
+                }
+                if ui.button(RichText::new("Stop").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VL", "STOP", "Driver Window Stop");
+                }
+
+                ui.separator();
+                ui.label(RichText::new("Passenger Window:").strong().size(12.0));
+                if ui.button(RichText::new("Down (AUF)").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VR", "AUF", "Passenger Window Down");
+                }
+                if ui.button(RichText::new("Up (ZU)").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VR", "ZU", "Passenger Window Up");
+                }
+                if ui.button(RichText::new("Stop").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_FH_VR", "STOP", "Passenger Window Stop");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 3. Wipers & Washer
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Windshield Wipers & Washer Pump (Wischer)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_WISCHER", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Controls dual-speed wiper motor relay and washer fluid pump.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Wipers Speed 1").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_WISCHER", "STUFE1", "Wipers Speed 1");
+                }
+                if ui.button(RichText::new("Wipers Speed 2").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_WISCHER", "STUFE2", "Wipers Speed 2");
+                }
+                if ui.button(RichText::new("Park Wipers").strong()).clicked() {
+                    self.run_actuation(&gm_sgbd, "STEUERN_WISCHER", "AUS", "Wipers Park");
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Spray Washer Pump").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&gm_sgbd, "STEUERN_WASCHER", "EIN", "Washer Pump Spray");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_dsc(&mut self, ui: &mut egui::Ui) {
+        let dsc_sgbd = "dsc5_7".to_string();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Target DSC SGBD: dsc5_7 (E39 / E53)")
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            status_badge(ui, "BOSCH DSC 5.7", COLOR_ACCENT);
+        });
+        ui.add_space(6.0);
+
+        // 1. Return / Precharge Pump
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("ABS Return & Precharge Pump (Vorladepumpe / RFP)")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_VORLADEPUMPE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Spins up the high-pressure hydraulic precharge pump used for DSC active yaw control and brake bleeding.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("▶ Run Precharge Pump (2 sec)").strong().color(Color32::WHITE),
+                        )
+                        .fill(COLOR_SUCCESS),
+                    )
+                    .clicked()
+                {
+                    self.run_actuation(&dsc_sgbd, "STEUERN_VORLADEPUMPE", "EIN", "Precharge Pump Run 2s");
+                }
+                if ui.button(RichText::new("⏹ Stop Pump").strong()).clicked() {
+                    self.run_actuation(&dsc_sgbd, "STEUERN_VORLADEPUMPE", "AUS", "Precharge Pump Stop");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // 2. ABS Solenoid Valves
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("ABS Hydraulic Solenoid Valves")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "STEUERN_VENTILE", COLOR_ACCENT_HOVER);
+            });
+            ui.label(
+                RichText::new(
+                    "Cycles inlet and outlet hydraulic solenoid valves to verify brake line fluid paths.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("Cycle Front Valves").strong()).clicked() {
+                    self.run_actuation(&dsc_sgbd, "STEUERN_VENTILE", "VORN;EIN", "Front ABS Valves Cycle");
+                }
+                if ui.button(RichText::new("Cycle Rear Valves").strong()).clicked() {
+                    self.run_actuation(&dsc_sgbd, "STEUERN_VENTILE", "HINTEN;EIN", "Rear ABS Valves Cycle");
+                }
+            });
+        });
+    }
+
+    fn render_actuators_custom(&mut self, ui: &mut egui::Ui) {
+        fluent_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Custom Component Actuator Workbench")
+                        .strong()
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                );
+                status_badge(ui, "DIRECT EDIABAS / api64", COLOR_ACCENT);
+            });
+            ui.label(
+                RichText::new(
+                    "Execute any raw STEUERN_* actuator job directly on any SGBD with custom parameters.",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_SECONDARY),
+            );
+            ui.add_space(8.0);
+
+            egui::Grid::new("act_custom_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Target SGBD:").strong().size(12.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.act_custom_sgbd).desired_width(220.0));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Actuator Job Name:").strong().size(12.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.act_custom_job).desired_width(220.0));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Job Parameters / Args:").strong().size(12.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.act_custom_arg).desired_width(220.0));
+                    ui.end_row();
+                });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("⚡ Send Actuator Command")
+                                .strong()
+                                .color(Color32::WHITE)
+                                .size(13.0),
+                        )
+                        .fill(COLOR_ACCENT)
+                        .min_size(egui::vec2(200.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    let sgbd = self.act_custom_sgbd.clone();
+                    let job = self.act_custom_job.clone();
+                    let arg = self.act_custom_arg.clone();
+                    self.run_actuation(&sgbd, &job, &arg, "Custom Actuation");
+                }
+
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("🛑 Stop / STEUERN_ENDE")
+                                .strong()
+                                .color(Color32::WHITE)
+                                .size(13.0),
+                        )
+                        .fill(COLOR_DANGER)
+                        .min_size(egui::vec2(160.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    let sgbd = self.act_custom_sgbd.clone();
+                    self.run_actuation(&sgbd, "STEUERN_ENDE", "", "Stop Actuation");
                 }
             });
         });

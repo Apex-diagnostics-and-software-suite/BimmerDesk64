@@ -884,6 +884,25 @@ fn build_simulated_response(
             push(1, 3, "JOB_STATUS", "OKAY", "STRING");
             ("B8 12 F1 02 10 06", "F1 12 62 10 06 00 00")
         }
+        j if j.starts_with("STEUERN_") || j == "ZEIGERTEST" || j == "SEGMENTTEST" || j == "GONG" => {
+            let is_stop = j == "STEUERN_ENDE"
+                || j == "STEUERN_AUS"
+                || args.eq_ignore_ascii_case("AUS")
+                || args.eq_ignore_ascii_case("0")
+                || args.eq_ignore_ascii_case("STOP");
+            let status_text = if is_stop {
+                "NORMAL CONTROL RESTORED (ACTUATION END)"
+            } else {
+                "ACTUATOR TEST ACTIVE"
+            };
+            push(1, 1, "STAT_ACTUATOR_STATE", status_text, "STRING");
+            push(1, 2, "STAT_COMMAND_JOB", &up_job, "STRING");
+            push(1, 3, "STAT_PARAMETER", if args.is_empty() { "-" } else { args }, "STRING");
+            push(1, 4, "STAT_UBATT_WERT", if is_stop { "14.15" } else { "13.65" }, "REAL");
+            push(1, 5, "STAT_ECU_RESPONSE", "COMMAND_ACKNOWLEDGED", "STRING");
+            push(1, 6, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 04 2F 01 03 01", "F1 12 6F 01 03 01 OKAY")
+        }
         "FA_READ" | "C_FA_LESEN" => {
             push(
                 1,
