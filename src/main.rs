@@ -95,6 +95,8 @@ struct ApexEdiabasStudioApp {
     // Live Gauges Telemetry Engine
     live_gauges_polling: bool,
     live_gauges_last_poll: Instant,
+    live_target_sgbd: String,
+    live_poll_cycle: usize,
     live_rpm: f32,
     live_coolant: f32,
     live_oil_temp: f32,
@@ -102,6 +104,10 @@ struct ApexEdiabasStudioApp {
     live_throttle: f32,
     live_speed: f32,
     live_iat: f32,
+
+    // Raw Output & Results Drawer
+    results_drawer_height: f32,
+    results_filter_text: String,
 
     // api64.dll health & execution history
     api64_health: Api64HealthReport,
@@ -250,6 +256,8 @@ impl ApexEdiabasStudioApp {
             show_about_modal: false,
             live_gauges_polling: false,
             live_gauges_last_poll: Instant::now(),
+            live_target_sgbd: "ms410ds3".into(),
+            live_poll_cycle: 0,
             live_rpm: 0.0,
             live_coolant: 0.0,
             live_oil_temp: 0.0,
@@ -257,6 +265,8 @@ impl ApexEdiabasStudioApp {
             live_throttle: 0.0,
             live_speed: 0.0,
             live_iat: 20.0,
+            results_drawer_height: 360.0,
+            results_filter_text: String::new(),
             api64_health,
             last_response: Some(initial_resp.clone()),
             job_history: vec![initial_resp],
@@ -333,31 +343,28 @@ impl ApexEdiabasStudioApp {
         if !self.live_gauges_polling {
             return;
         }
-        if self.live_gauges_last_poll.elapsed() < Duration::from_millis(180) {
+        if self.live_gauges_last_poll.elapsed() < Duration::from_millis(150) {
             return;
         }
         self.live_gauges_last_poll = Instant::now();
 
         if self.force_simulation {
-            let t = self.live_gauges_last_poll.elapsed().as_secs_f32() + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000) as f32 / 1000.0;
-            let phase = (t * 0.5).sin();
-            self.live_rpm = if phase > 0.0 { 750.0 + phase * 4200.0 } else { 740.0 + (t * 4.0).sin() * 20.0 };
-            self.live_coolant = 89.0 + (t * 0.1).sin() * 3.0;
-            self.live_batt_volt = 13.9 + (t * 0.3).sin() * 0.3;
-            self.live_throttle = ((t * 0.5).sin().max(0.0) * 85.0).max(2.0);
-            self.live_speed = ((t * 0.2).sin().max(0.0) * 110.0).max(0.0);
-            self.live_oil_temp = 94.0 + (t * 0.05).sin() * 4.0;
+            let t = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 600000) as f32 / 1000.0;
+            let phase = (t * 0.4).sin();
+            self.live_rpm = if phase > 0.0 { 750.0 + phase * 4400.0 + (t * 8.0).sin() * 40.0 } else { 745.0 + (t * 3.0).sin() * 20.0 };
+            self.live_coolant = 91.5 + (t * 0.05).sin() * 3.5;
+            self.live_oil_temp = 96.0 + (t * 0.03).sin() * 4.0;
+            self.live_batt_volt = 14.15 + (t * 0.3).sin() * 0.15;
+            self.live_throttle = ((t * 0.4).sin().max(0.0) * 88.0).max(1.5);
+            self.live_speed = ((t * 0.2).sin().max(0.0) * 115.0).max(0.0);
+            self.live_iat = 24.0 + (t * 0.1).sin() * 4.0;
             return;
         }
 
-        let sgbd = match self.global_chassis_filter.as_str() {
-            "E36" | "E39" => "ms410ds3",
-            "E46" | "E53" | "E85" => "ms430ds0",
-            "E60" | "E90" | "E87" => "msd80",
-            _ => "ms410ds3",
-        };
+        let sgbd = self.live_target_sgbd.trim().to_lowercase();
+        let sgbd_clean = if sgbd.is_empty() { "ms410ds3".to_string() } else { sgbd };
 
-        let candidate_jobs: &[&str] = match sgbd {
+        let candidate_jobs: &[&str] = match sgbd_clean.as_str() {
             "ms410ds3" => &[
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
@@ -379,35 +386,32 @@ impl ApexEdiabasStudioApp {
             ],
         };
 
-        for job in candidate_jobs {
-            let resp = execute_api64_job(sgbd, job, "", self.force_simulation);
-            if resp.status == "OKAY" {
-                for f in &resp.fields {
-                    let name = f.name.to_uppercase();
-                    if let Ok(num) = f.value.parse::<f32>() {
-                        if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
-                            self.live_rpm = num;
-                        } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") {
-                            self.live_coolant = num;
-                        } else if name.contains("UBATT") || name.contains("SPANNUNG") || name.contains("VOLT") {
-                            self.live_batt_volt = num;
-                        } else if name.contains("DKP") || name.contains("DK_WINKEL") || name.contains("TPS") {
-                            self.live_throttle = num;
-                        } else if name.contains("AN_LUFT") || name.contains("IAT") {
-                            self.live_iat = num;
-                        } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") {
-                            self.live_speed = num;
-                        } else if name.contains("OEL") || name.contains("OIL") {
-                            self.live_oil_temp = num;
-                        }
-                    }
-                }
-                self.last_response = Some(resp.clone());
-                if resp.fields.len() > 5 {
-                    break;
+        // Round-robin execution of candidate jobs: 1 job per 150ms ensures smooth 60 FPS UI without blocking
+        let job = candidate_jobs[self.live_poll_cycle % candidate_jobs.len()];
+        self.live_poll_cycle = self.live_poll_cycle.wrapping_add(1);
+
+        let resp = execute_api64_job(&sgbd_clean, job, "", self.force_simulation);
+        for f in &resp.fields {
+            let name = f.name.to_uppercase();
+            if let Ok(num) = f.value.parse::<f32>() {
+                if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
+                    self.live_rpm = num;
+                } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") {
+                    self.live_coolant = num;
+                } else if name.contains("UBATT") || name.contains("SPANNUNG") || name.contains("VOLT") {
+                    self.live_batt_volt = num;
+                } else if name.contains("DKP") || name.contains("DK_WINKEL") || name.contains("TPS") {
+                    self.live_throttle = num;
+                } else if name.contains("AN_LUFT") || name.contains("IAT") {
+                    self.live_iat = num;
+                } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") {
+                    self.live_speed = num;
+                } else if name.contains("OEL") || name.contains("OIL") {
+                    self.live_oil_temp = num;
                 }
             }
         }
+        self.last_response = Some(resp);
     }
 
     fn export_last_response_json(&mut self) {
@@ -1298,12 +1302,30 @@ impl ApexEdiabasStudioApp {
                         }
                     }
                     InpaSubTab::LiveGauges => {
-                        let target_sgbd = match self.global_chassis_filter.as_str() {
-                            "E36" | "E39" => "ms410ds3 (M52 Engine)",
-                            "E46" | "E53" | "E85" => "ms430ds0 (M54 Engine)",
-                            "E60" | "E90" | "E87" => "msd80 (N54/N53 Engine)",
-                            _ => "ms410ds3 (E39 / Classic E-Series)",
-                        };
+                        // Interface check banner
+                        let current_iface = self.api64_health.interface_type.to_uppercase();
+                        if current_iface.contains("REMOTE") {
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(45, 30, 10))
+                                .stroke(Stroke::new(1.0_f32, COLOR_WARNING))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("⚠️ EDIABAS.INI is currently set to 'REMOTE' (ICOM). If you are using a K+DCAN USB OBD cable on your car:").color(COLOR_WARNING).size(12.0));
+                                        if ui.button(RichText::new("👉 Switch to STD:OBD (USB K+DCAN)").strong()).clicked() {
+                                            match api64::set_ediabas_interface("STD:OBD") {
+                                                Ok(msg) => {
+                                                    self.status_banner = msg;
+                                                    self.api64_health.interface_type = "STD:OBD".into();
+                                                }
+                                                Err(e) => self.status_banner = format!("Failed: {e}"),
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
 
                         ui.horizontal(|ui| {
                             let stream_btn_text = if self.live_gauges_polling {
@@ -1318,7 +1340,7 @@ impl ApexEdiabasStudioApp {
                             };
 
                             if ui
-                                .add(egui::Button::new(RichText::new(stream_btn_text).color(Color32::WHITE).strong()).fill(stream_btn_col))
+                                .add(egui::Button::new(RichText::new(stream_btn_text).color(Color32::WHITE).strong().size(13.0)).fill(stream_btn_col).min_size(egui::vec2(190.0, 30.0)))
                                 .clicked()
                             {
                                 self.live_gauges_polling = !self.live_gauges_polling;
@@ -1328,29 +1350,43 @@ impl ApexEdiabasStudioApp {
                                 );
                             }
 
-                            if ui.button(RichText::new("🔄 Single-Shot Poll").strong()).clicked() {
+                            if ui.button(RichText::new("🔄 Single-Shot Poll").strong().size(12.5)).clicked() {
                                 self.poll_live_gauges();
                             }
 
                             if self.live_gauges_polling {
-                                status_badge(ui, "● STREAMING (180ms)", COLOR_SUCCESS);
+                                status_badge(ui, "● STREAMING (150ms)", COLOR_SUCCESS);
                             } else {
                                 status_badge(ui, "○ STANDBY", COLOR_TEXT_MUTED);
                             }
 
-                            ui.label(
-                                RichText::new(format!("🚗 Target ECU: {target_sgbd}"))
-                                    .size(11.5)
-                                    .color(COLOR_TEXT_SECONDARY),
-                            );
+                            ui.separator();
+                            ui.label(RichText::new("Target Engine SGBD:").strong().size(12.0));
+                            egui::ComboBox::from_id_salt("live_target_engine_picker")
+                                .width(170.0)
+                                .selected_text(&self.live_target_sgbd)
+                                .show_ui(ui, |ui| {
+                                    for (sg, label) in [
+                                        ("ms410ds3", "ms410ds3 (E36/E39 M52)"),
+                                        ("ms420ds0", "ms420ds0 (E39/E46 M52TU)"),
+                                        ("ms430ds0", "ms430ds0 (E39/E46/E53 M54)"),
+                                        ("d50m57", "d50m57 (E39 525d/530d M57)"),
+                                        ("me72", "me72 (E39 535i/540i M62TU)"),
+                                        ("msd80", "msd80 (E90/E60 N54/N53)"),
+                                        ("mevd172", "mevd172 (F-Series N55)"),
+                                    ] {
+                                        ui.selectable_value(&mut self.live_target_sgbd, sg.to_string(), label);
+                                    }
+                                });
+                            ui.text_edit_singleline(&mut self.live_target_sgbd);
                         });
                         ui.add_space(10.0);
 
                         let gauges = [
                             ("Engine Speed (RPM)", self.live_rpm, 7000.0_f32, "1/min", COLOR_ACCENT),
-                            ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", COLOR_SUCCESS),
+                            ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", if self.live_coolant > 105.0 { COLOR_DANGER } else if self.live_coolant > 75.0 { COLOR_SUCCESS } else { COLOR_ACCENT_HOVER }),
                             ("Engine Oil Temperature", self.live_oil_temp, 150.0_f32, "°C", COLOR_SUCCESS),
-                            ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", COLOR_ACCENT_HOVER),
+                            ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", if self.live_batt_volt < 12.0 { COLOR_WARNING } else { COLOR_SUCCESS }),
                             ("Throttle Angle / Potentiometer", self.live_throttle, 100.0_f32, "%", COLOR_WARNING),
                             ("Road Speed", self.live_speed, 260.0_f32, "km/h", COLOR_ACCENT),
                             ("Intake Air Temperature (IAT)", self.live_iat, 80.0_f32, "°C", COLOR_TEXT_SECONDARY),
@@ -1358,7 +1394,7 @@ impl ApexEdiabasStudioApp {
 
                         for (title, val, max_v, unit, col) in gauges {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(title).strong().color(Color32::WHITE));
+                                ui.label(RichText::new(title).strong().size(13.0).color(Color32::WHITE));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1366,7 +1402,7 @@ impl ApexEdiabasStudioApp {
                                             RichText::new(format!("{val:.1} {unit}"))
                                                 .monospace()
                                                 .strong()
-                                                .size(13.0)
+                                                .size(15.0)
                                                 .color(col),
                                         );
                                     },
@@ -1375,7 +1411,7 @@ impl ApexEdiabasStudioApp {
                             ui.add(
                                 ProgressBar::new((val / max_v).clamp(0.0, 1.0))
                                     .fill(col)
-                                    .desired_height(10.0),
+                                    .desired_height(12.0),
                             );
                             ui.add_space(6.0);
                         }
@@ -1386,22 +1422,24 @@ impl ApexEdiabasStudioApp {
                                 ui.add_space(10.0);
                                 fluent_card(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("📊 Live Diagnostics Telemetry Stream ({} :: {})", resp.sgbd, resp.job)).strong().size(13.0));
+                                        ui.label(RichText::new(format!("📊 Live Diagnostics Telemetry Stream — {} :: {}", resp.sgbd, resp.job)).strong().size(14.0));
+                                        status_badge(ui, &resp.status, if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER });
+                                        ui.label(RichText::new(format!("{} ms", resp.duration_ms)).color(COLOR_TEXT_MUTED).size(12.0));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            status_badge(ui, &format!("{} fields", resp.fields.len()), COLOR_ACCENT);
+                                            status_badge(ui, &format!("{} fields returned", resp.fields.len()), COLOR_ACCENT);
                                         });
                                     });
-                                    ui.add_space(4.0);
+                                    ui.add_space(6.0);
                                     ScrollArea::vertical()
                                         .id_salt("live_gauges_stream_fields")
-                                        .max_height(160.0)
+                                        .max_height(340.0)
                                         .show(ui, |ui| {
                                             for f in &resp.fields {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(RichText::new(&f.name).monospace().color(COLOR_TEXT_SECONDARY).size(11.0));
-                                                    ui.label(RichText::new(&f.english_label).color(COLOR_TEXT_MUTED).size(11.0));
+                                                    ui.label(RichText::new(&f.name).monospace().strong().color(COLOR_ACCENT_HOVER).size(12.0));
+                                                    ui.label(RichText::new(&f.english_label).color(COLOR_TEXT_SECONDARY).size(11.5));
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        ui.label(RichText::new(format!("{} {}", f.value, if f.unit == "-" { "" } else { &f.unit })).strong().monospace().color(Color32::WHITE).size(11.5));
+                                                        ui.label(RichText::new(format!("{} {}", f.value, if f.unit == "-" { "" } else { &f.unit })).strong().monospace().color(Color32::WHITE).size(13.0));
                                                     });
                                                 });
                                                 ui.separator();
@@ -2538,6 +2576,83 @@ impl ApexEdiabasStudioApp {
                         }
                     });
                 });
+
+                // Prominent Inline Output Window for Tool32
+                if let Some(ref resp) = self.last_response {
+                    ui.add_space(10.0);
+                    fluent_card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "📊 Output: {} :: {} (Args: '{}')",
+                                    resp.sgbd, resp.job, resp.args
+                                ))
+                                .size(14.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                            );
+                            status_badge(
+                                ui,
+                                &resp.status,
+                                if resp.status == "OKAY" {
+                                    COLOR_SUCCESS
+                                } else {
+                                    COLOR_DANGER
+                                },
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Duration: {} ms • Total Fields: {}",
+                                    resp.duration_ms,
+                                    resp.fields.len()
+                                ))
+                                .size(11.5)
+                                .color(COLOR_TEXT_MUTED),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ScrollArea::vertical()
+                            .id_salt("tool32_inline_results_scroll")
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("tool32_inline_result_grid")
+                                    .striped(true)
+                                    .num_columns(5)
+                                    .min_col_width(90.0)
+                                    .spacing([12.0, 5.0])
+                                    .show(ui, |ui| {
+                                        ui.strong("Set #");
+                                        ui.strong("Result Key");
+                                        ui.strong("English Description");
+                                        ui.strong("Value");
+                                        ui.strong("Unit");
+                                        ui.end_row();
+
+                                        for f in &resp.fields {
+                                            ui.label(format!("{}.{}", f.set_index, f.field_index));
+                                            ui.label(
+                                                RichText::new(&f.name)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(COLOR_ACCENT_HOVER),
+                                            );
+                                            ui.label(
+                                                RichText::new(&f.english_label)
+                                                    .color(COLOR_TEXT_SECONDARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(&f.value)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+                                            ui.label(&f.unit);
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
+                }
             }
             Tool32SubTab::FactoryBinaries => {
                 fluent_card(ui, |ui| {
@@ -2659,15 +2774,16 @@ impl ApexEdiabasStudioApp {
             .fill(COLOR_CARD_BG)
             .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
             .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(10))
+            .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
+                // Command Information & Status Banner
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "📊 Raw EDIABAS Result Sets — {} :: {}",
-                            resp.sgbd, resp.job
+                            "▶ Executed: {} :: {} (Args: '{}')",
+                            resp.sgbd, resp.job, resp.args
                         ))
-                        .size(13.0)
+                        .size(14.0)
                         .strong()
                         .color(Color32::WHITE),
                     );
@@ -2678,51 +2794,101 @@ impl ApexEdiabasStudioApp {
                     }
                     ui.label(
                         RichText::new(format!(
-                            "{} ms • TX: {} • RX: {}",
-                            resp.duration_ms, resp.raw_tx_hex, resp.raw_rx_hex
+                            "Duration: {} ms • Timestamp: {} • Mode: {}",
+                            resp.duration_ms,
+                            resp.timestamp,
+                            if resp.simulated { "SIMULATED" } else { "LIVE API64" }
                         ))
-                        .size(11.0)
+                        .size(11.5)
                         .monospace()
                         .color(COLOR_TEXT_SECONDARY),
                     );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Height selector buttons
+                        if ui.selectable_label(self.results_drawer_height == 550.0, "Large (550px)").clicked() {
+                            self.results_drawer_height = 550.0;
+                        }
+                        if ui.selectable_label(self.results_drawer_height == 380.0, "Standard (380px)").clicked() {
+                            self.results_drawer_height = 380.0;
+                        }
+                        if ui.selectable_label(self.results_drawer_height == 240.0, "Compact (240px)").clicked() {
+                            self.results_drawer_height = 240.0;
+                        }
+                        ui.label(RichText::new("Drawer Height:").color(COLOR_TEXT_MUTED).size(11.0));
+                    });
                 });
                 ui.add_space(4.0);
 
+                // Filter & Search bar for large result sets
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("🔎 Filter Results:").size(12.0).strong().color(COLOR_TEXT_SECONDARY));
+                    ui.add_sized(
+                        [220.0, 24.0],
+                        egui::TextEdit::singleline(&mut self.results_filter_text)
+                            .hint_text("Search key, description, or value..."),
+                    );
+                    if !self.results_filter_text.is_empty() && ui.small_button("Clear").clicked() {
+                        self.results_filter_text.clear();
+                    }
+                    ui.label(
+                        RichText::new(format!("Total: {} fields", resp.fields.len()))
+                            .size(11.5)
+                            .color(COLOR_TEXT_MUTED),
+                    );
+                });
+                ui.add_space(6.0);
+
+                let filter_query = self.results_filter_text.to_uppercase();
+
                 ScrollArea::vertical()
                     .id_salt("live_result_table_scroll")
-                    .max_height(160.0)
+                    .max_height(self.results_drawer_height)
                     .show(ui, |ui| {
                         egui::Grid::new("live_api64_result_grid")
                             .striped(true)
                             .num_columns(5)
-                            .min_col_width(80.0)
+                            .min_col_width(90.0)
+                            .spacing([14.0, 6.0])
                             .show(ui, |ui| {
-                                ui.strong("Set #");
-                                ui.strong("Result Key");
-                                ui.strong("English Description");
-                                ui.strong("Value");
-                                ui.strong("Unit");
+                                ui.label(RichText::new("Set #").strong().size(12.5).color(COLOR_TEXT_MUTED));
+                                ui.label(RichText::new("Result Key").strong().size(12.5).color(COLOR_TEXT_PRIMARY));
+                                ui.label(RichText::new("English Meaning / Function").strong().size(12.5).color(COLOR_TEXT_PRIMARY));
+                                ui.label(RichText::new("Value").strong().size(12.5).color(COLOR_TEXT_PRIMARY));
+                                ui.label(RichText::new("Unit").strong().size(12.5).color(COLOR_TEXT_MUTED));
                                 ui.end_row();
 
                                 for f in &resp.fields {
-                                    ui.label(format!("Set {}.{}", f.set_index, f.field_index));
+                                    if !filter_query.is_empty() {
+                                        let matches = f.name.to_uppercase().contains(&filter_query)
+                                            || f.english_label.to_uppercase().contains(&filter_query)
+                                            || f.value.to_uppercase().contains(&filter_query);
+                                        if !matches {
+                                            continue;
+                                        }
+                                    }
+
+                                    ui.label(RichText::new(format!("{}.{}", f.set_index, f.field_index)).color(COLOR_TEXT_MUTED).size(12.0));
                                     ui.label(
                                         RichText::new(&f.name)
                                             .monospace()
                                             .strong()
+                                            .size(12.5)
                                             .color(COLOR_ACCENT_HOVER),
                                     );
                                     ui.label(
                                         RichText::new(&f.english_label)
-                                            .color(COLOR_TEXT_SECONDARY),
+                                            .color(COLOR_TEXT_SECONDARY)
+                                            .size(12.0),
                                     );
                                     ui.label(
                                         RichText::new(&f.value)
                                             .monospace()
                                             .strong()
+                                            .size(13.0)
                                             .color(Color32::WHITE),
                                     );
-                                    ui.label(&f.unit);
+                                    ui.label(RichText::new(&f.unit).color(COLOR_TEXT_MUTED).size(12.0));
                                     ui.end_row();
                                 }
                             });

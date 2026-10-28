@@ -159,6 +159,43 @@ pub fn inspect_api64_environment() -> Api64HealthReport {
     }
 }
 
+/// Sets the active interface type in `EDIABAS.INI` (e.g. `STD:OBD`, `REMOTE`, `ENET`).
+pub fn set_ediabas_interface(new_iface: &str) -> Result<String, String> {
+    let ini_candidates = [
+        r"C:\EDIABAS\BIN\EDIABAS.INI",
+        r"C:\EC-APPS\Ediabas\BIN\EDIABAS.INI",
+    ];
+    let mut updated = false;
+    for ini in &ini_candidates {
+        if let Ok(bytes) = std::fs::read(ini) {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+            let mut new_lines = Vec::new();
+            let mut replaced = false;
+            for line in cow.lines() {
+                let trimmed = line.trim();
+                if !trimmed.starts_with(';') && trimmed.to_ascii_lowercase().starts_with("interface") {
+                    new_lines.push(format!("Interface = {new_iface}"));
+                    replaced = true;
+                } else {
+                    new_lines.push(line.to_string());
+                }
+            }
+            if !replaced {
+                new_lines.insert(0, format!("Interface = {new_iface}"));
+            }
+            if std::fs::write(ini, new_lines.join("\r\n")).is_ok() {
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        crate::debug_log::log_event("CONFIG", &format!("Switched EDIABAS.INI interface to: {new_iface}"));
+        Ok(format!("Successfully switched EDIABAS.INI interface to '{new_iface}'"))
+    } else {
+        Err("Could not find EDIABAS.INI at standard locations".into())
+    }
+}
+
 /// Ensures `C:\EDIABAS\BIN` is prepended to `PATH` and registered via `SetDllDirectoryW`.
 fn ensure_ediabas_bin_in_search_path(bin_dir: &str) {
     static INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -665,7 +702,7 @@ fn build_simulated_response(
             push(1, 6, "JOB_STATUS", "OKAY", "STRING");
             ("B8 12 F1 03 22 F1 90", "F1 12 62 F1 90 57 42 41 33 41 35 43")
         }
-        "STATUS_LESEN" | "STATUS_ANALOG" | "STATUS_DIGITAL" | "STATUS_VCM_GET_ECU_LIST_ALL" => {
+        "STATUS_LESEN" | "STATUS_ANALOG" | "STATUS_DIGITAL" | "STATUS_VCM_GET_ECU_LIST_ALL" | "STATUS_MESSWERTEBLOCK" | "STATUS_MESSWERTBLOCK_1" => {
             if up_sgbd.contains("HVS") || up_sgbd.contains("SME") || up_sgbd.contains("CCU") {
                 push(1, 1, "STAT_HV_SPANNUNG_WERT", "394.8", "REAL");
                 push(1, 2, "STAT_HV_SOC_WERT", "84.5", "REAL");
@@ -673,16 +710,63 @@ fn build_simulated_response(
                 push(1, 4, "STAT_KUEHLMITTELTEMPERATUR_WERT", "26.4", "REAL");
                 push(1, 5, "STAT_UBATT_WERT", "14.15", "REAL");
             } else {
-                push(1, 1, "STAT_MOTORDREHZAHL_WERT", "748", "REAL");
+                let t = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 60000) as f32 / 1000.0;
+                let rpm = 745.0 + (t * 2.0).sin() * 20.0;
+                let volt = 14.15 + (t * 0.4).sin() * 0.1;
+                push(1, 1, "STAT_MOTORDREHZAHL_WERT", &format!("{rpm:.0}"), "REAL");
                 push(1, 2, "STAT_KUEHLMITTELTEMPERATUR_WERT", "92.5", "REAL");
                 push(1, 3, "STAT_OELTEMPERATUR_WERT", "98.0", "REAL");
-                push(1, 4, "STAT_UBATT_WERT", "14.18", "REAL");
-                push(1, 5, "STAT_KL15_EIN", "1 (EIN / ON)", "BYTE");
-                push(1, 6, "STAT_KL30_EIN", "1 (EIN / ON)", "BYTE");
-                push(1, 7, "STAT_KLR_EIN", "1 (EIN / ON)", "BYTE");
+                push(1, 4, "STAT_UBATT_WERT", &format!("{volt:.2}"), "REAL");
+                push(1, 5, "STAT_DKP_VOLT_WERT", "0.68", "REAL");
+                push(1, 6, "STAT_AN_LUFTTEMPERATUR_WERT", "24.5", "REAL");
+                push(1, 7, "STAT_GESCHWINDIGKEIT_WERT", "0.0", "REAL");
+                push(1, 8, "STAT_LMM_WERT", "14.2", "REAL");
+                push(1, 9, "STAT_KL15_EIN", "1 (EIN / ON)", "BYTE");
+                push(1, 10, "STAT_KL30_EIN", "1 (EIN / ON)", "BYTE");
+                push(1, 11, "STAT_KLR_EIN", "1 (EIN / ON)", "BYTE");
             }
-            push(1, 8, "JOB_STATUS", "OKAY", "STRING");
+            push(1, 12, "JOB_STATUS", "OKAY", "STRING");
             ("B8 12 F1 03 22 10 01", "F1 12 62 10 01 02 EC 00 5C 00 62 0E")
+        }
+        "STATUS_MOTORDREHZAHL" => {
+            let t = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 60000) as f32 / 1000.0;
+            let rpm = 745.0 + (t * 2.5).sin() * 25.0;
+            push(1, 1, "STAT_MOTORDREHZAHL_WERT", &format!("{rpm:.1}"), "REAL");
+            push(1, 2, "STAT_MOTORDREHZAHL_EINH", "1/min", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 01", "F1 12 62 10 01 02 EC")
+        }
+        "STATUS_MOTORTEMPERATUR" => {
+            push(1, 1, "STAT_MOTORTEMPERATUR_WERT", "91.8", "REAL");
+            push(1, 2, "STAT_MOTORTEMPERATUR_EINH", "°C", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 02", "F1 12 62 10 02 00 5C")
+        }
+        "STATUS_UBATT" => {
+            let t = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 60000) as f32 / 1000.0;
+            let v = 14.15 + (t * 0.5).sin() * 0.08;
+            push(1, 1, "STAT_UBATT_WERT", &format!("{v:.2}"), "REAL");
+            push(1, 2, "STAT_UBATT_EINH", "V", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 03", "F1 12 62 10 03 0E")
+        }
+        "STATUS_DKP_VOLT" | "STATUS_DKP_WINKEL" => {
+            push(1, 1, "STAT_DKP_VOLT_WERT", "0.65", "REAL");
+            push(1, 2, "STAT_DKP_VOLT_EINH", "V", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 04", "F1 12 62 10 04 00 41")
+        }
+        "STATUS_AN_LUFTTEMPERATUR" => {
+            push(1, 1, "STAT_AN_LUFTTEMPERATUR_WERT", "23.5", "REAL");
+            push(1, 2, "STAT_AN_LUFTTEMPERATUR_EINH", "°C", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 05", "F1 12 62 10 05 00 18")
+        }
+        "STATUS_GESCHWINDIGKEIT" => {
+            push(1, 1, "STAT_GESCHWINDIGKEIT_WERT", "0.0", "REAL");
+            push(1, 2, "STAT_GESCHWINDIGKEIT_EINH", "km/h", "STRING");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 06", "F1 12 62 10 06 00 00")
         }
         "FA_READ" | "C_FA_LESEN" => {
             push(
