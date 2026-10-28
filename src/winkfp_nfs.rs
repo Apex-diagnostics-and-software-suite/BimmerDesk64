@@ -306,12 +306,13 @@ fn default_chain_resolution(input_zb: &str) -> ZbChainResolution {
     }
 }
 
-/// Discovers all WinKFP ECU families from `C:\EC-APPS\NFS\DATA\GDATEN\KFCONF10.DA2` and `C:\EC-APPS\NFS\DATA\*`.
+/// Discovers all WinKFP ECU families from `<nfs_winkfp_dir>\DATA\GDATEN\KFCONF10.DA2` and `<nfs_winkfp_dir>\DATA\*`.
 pub fn discover_winkfp_families() -> Vec<WinKfpFamily> {
     let mut map: BTreeMap<String, WinKfpFamily> = BTreeMap::new();
-    let kfconf_path = r"C:\EC-APPS\NFS\DATA\GDATEN\KFCONF10.DA2";
+    let nfs_dir = crate::paths_config::BimmerDeskPaths::global().nfs_winkfp_dir;
+    let kfconf_path = format!(r"{nfs_dir}\DATA\GDATEN\KFCONF10.DA2");
 
-    if let Ok(bytes) = std::fs::read(kfconf_path) {
+    if let Ok(bytes) = std::fs::read(&kfconf_path) {
         let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
         for raw_line in cow.lines() {
             let line = raw_line.trim();
@@ -328,7 +329,7 @@ pub fn discover_winkfp_families() -> Vec<WinKfpFamily> {
                 let his_file = parts[8].to_string();
                 let dat_file = parts[9].to_string();
                 let hwh_file = parts.get(12).copied().unwrap_or("").to_string();
-                let folder_path = format!(r"C:\EC-APPS\NFS\DATA\{fam_name}");
+                let folder_path = format!(r"{nfs_dir}\DATA\{fam_name}");
 
                 map.entry(fam_name.clone()).or_insert_with(|| {
                     let (opa_files, oda_files) = scan_family_firmware_files(&folder_path);
@@ -349,8 +350,8 @@ pub fn discover_winkfp_families() -> Vec<WinKfpFamily> {
         }
     }
 
-    // Also scan C:\EC-APPS\NFS\DATA\* directories directly
-    if let Ok(rd) = std::fs::read_dir(r"C:\EC-APPS\NFS\DATA") {
+    // Also scan <nfs_winkfp_dir>\DATA\* directories directly
+    if let Ok(rd) = std::fs::read_dir(format!(r"{nfs_dir}\DATA")) {
         for entry in rd.filter_map(|e| e.ok()) {
             if !entry.path().is_dir() {
                 continue;

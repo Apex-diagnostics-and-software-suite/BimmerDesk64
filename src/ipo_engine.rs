@@ -100,29 +100,30 @@ pub fn translate_inpa_german(text: &str) -> String {
 pub fn discover_inpa_scripts() -> Vec<InpaScrAutEntry> {
     let mut entries = Vec::new();
     let mut seen_keys = BTreeSet::new();
+    let paths = crate::paths_config::BimmerDeskPaths::global();
 
-    // 1. Parse C:\EC-APPS\INPA64\CFGDAT\InpaScrAut.INI
-    let inpa64_ini = r"C:\EC-APPS\INPA64\CFGDAT\InpaScrAut.INI";
-    if let Ok(bytes) = std::fs::read(inpa64_ini) {
+    // 1. Parse <inpa64_dir>\CFGDAT\InpaScrAut.INI
+    let inpa64_ini = format!(r"{}\CFGDAT\InpaScrAut.INI", paths.inpa64_dir);
+    if let Ok(bytes) = std::fs::read(&inpa64_ini) {
         let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
         parse_inpa_scr_aut_text(&cow, &mut entries, &mut seen_keys);
     }
 
-    // 2. Parse C:\EC-APPS\INPA\CFGDAT\*.ENG (E36.ENG, E39.ENG, E46.ENG, E60.ENG, E90.ENG, F01.ENG, F10.ENG, etc.)
+    // 2. Parse <inpa_dir>\CFGDAT\*.ENG
     scan_inpa_chassis_eng_files(&mut entries, &mut seen_keys);
 
-    // 3. Scan C:\EC-APPS\INPA64\SGDAT\*.IPO directly for any scripts not listed in InpaScrAut.INI
+    // 3. Scan <inpa64_dir>\SGDAT\*.IPO
     scan_sgdat_folder(
-        r"C:\EC-APPS\INPA64\SGDAT",
+        &format!(r"{}\SGDAT", paths.inpa64_dir),
         "INPA64",
         "G/I-Series (INPA64)",
         &mut entries,
         &mut seen_keys,
     );
 
-    // 4. Scan C:\EC-APPS\INPA\SGDAT\*.IPO
+    // 4. Scan <inpa_dir>\SGDAT\*.IPO
     scan_sgdat_folder(
-        r"C:\EC-APPS\INPA\SGDAT",
+        &format!(r"{}\SGDAT", paths.inpa_dir),
         "INPA (SGDAT)",
         "E/F-Series",
         &mut entries,
@@ -141,8 +142,11 @@ fn scan_inpa_chassis_eng_files(
     entries: &mut Vec<InpaScrAutEntry>,
     seen_keys: &mut BTreeSet<String>,
 ) {
-    let cfg_dir = r"C:\EC-APPS\INPA\CFGDAT";
-    let Ok(rd) = std::fs::read_dir(cfg_dir) else {
+    let cfg_dir = format!(
+        r"{}\CFGDAT",
+        crate::paths_config::BimmerDeskPaths::global().inpa_dir
+    );
+    let Ok(rd) = std::fs::read_dir(&cfg_dir) else {
         return;
     };
     let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();

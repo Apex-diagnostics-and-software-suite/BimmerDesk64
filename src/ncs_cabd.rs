@@ -75,7 +75,10 @@ impl NcsCabdWorkspace {
         let pfl_profiles = scan_ncs_pfl_profiles();
         let fa_dictionary = load_fa_eng_dictionary();
         let (coapi_errors, cdh_functions) = load_cabi_and_coapierr_specs();
-        let active_trc_path = r"C:\EC-APPS\NCSEXPER\WORK\FSW_PSW.TRC".to_string();
+        let active_trc_path = format!(
+            r"{}\WORK\FSW_PSW.TRC",
+            crate::paths_config::BimmerDeskPaths::global().ncsexper_dir
+        );
         let fsw_psw_params = load_fsw_psw_file(&active_trc_path);
 
         Self {

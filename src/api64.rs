@@ -69,14 +69,20 @@ pub struct Api64HealthReport {
     pub companion_dlls: Vec<CompanionDllStatus>,
 }
 
-/// Inspects `C:\EDIABAS\BIN` for `api64.dll` and all 64-bit companion libraries.
+/// Inspects the configured `EDIABAS\BIN` directory for `api64.dll` and all 64-bit companion libraries.
 pub fn inspect_api64_environment() -> Api64HealthReport {
-    let bin_dir = if Path::new(r"C:\EDIABAS\BIN\api64.dll").exists() {
-        r"C:\EDIABAS\BIN"
+    let cfg_ediabas = crate::paths_config::BimmerDeskPaths::global().ediabas_dir;
+    let cfg_bin = format!(r"{cfg_ediabas}\BIN");
+    let cfg_dll = format!(r"{cfg_bin}\api64.dll");
+
+    let bin_dir = if Path::new(&cfg_dll).exists() {
+        cfg_bin
+    } else if Path::new(r"C:\EDIABAS\BIN\api64.dll").exists() {
+        r"C:\EDIABAS\BIN".to_string()
     } else if Path::new(r"C:\EC-APPS\Ediabas\BIN\api64.dll").exists() {
-        r"C:\EC-APPS\Ediabas\BIN"
+        r"C:\EC-APPS\Ediabas\BIN".to_string()
     } else {
-        r"C:\EDIABAS\BIN"
+        cfg_bin
     };
 
     let dll_specs = [
@@ -119,7 +125,13 @@ pub fn inspect_api64_environment() -> Api64HealthReport {
         }
     }
 
-    let ecu_count = std::fs::read_dir(r"C:\EDIABAS\ECU")
+    let cfg_ecu = format!(r"{}\ECU", crate::paths_config::BimmerDeskPaths::global().ediabas_dir);
+    let ecu_dir_to_scan = if Path::new(&cfg_ecu).exists() {
+        cfg_ecu
+    } else {
+        r"C:\EDIABAS\ECU".to_string()
+    };
+    let ecu_count = std::fs::read_dir(&ecu_dir_to_scan)
         .ok()
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -282,7 +294,12 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
         return build_simulated_response(clean_sgbd, job, args, 18, timestamp);
     }
 
+    let cfg_ediabas = crate::paths_config::BimmerDeskPaths::global().ediabas_dir;
+    let cfg_bin = format!(r"{cfg_ediabas}\BIN");
+    let cfg_dll = format!(r"{cfg_bin}\api64.dll");
+
     let candidates = [
+        (cfg_bin.as_str(), cfg_dll.as_str()),
         (r"C:\EDIABAS\BIN", r"C:\EDIABAS\BIN\api64.dll"),
         (r"C:\EC-APPS\Ediabas\BIN", r"C:\EC-APPS\Ediabas\BIN\api64.dll"),
     ];

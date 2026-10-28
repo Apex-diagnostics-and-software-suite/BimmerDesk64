@@ -13,6 +13,7 @@ mod api64;
 mod factory_tools;
 mod ipo_engine;
 mod ncs_cabd;
+pub mod paths_config;
 mod theme;
 mod tool32_prg;
 mod winkfp_nfs;

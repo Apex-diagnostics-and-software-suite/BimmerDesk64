@@ -1,13 +1,18 @@
 [package]
-name = "apex-ediabas-studio"
+name = "bimmerdesk-64"
 version = "1.1.0"
 edition = "2021"
 authors = ["BMW Apex Suite Team"]
-description = "Apex EDIABAS & Script Studio v1.0.0 — Unified 64-Bit Replacement & Script Runner for INPA/INPA64 (.IPO/.IPS), NCS Expert (CABD .IPO + COAPI/CDH), Tool32 (.PRG/.GRP), and Factory EDIABAS Binaries powered by api64.dll"
+description = "BimmerDesk 64 v1.1.0 — Unified 64-Bit Workshop Desk for INPA/INPA64 (.IPO/.IPS), NCS Expert (FSW_PSW + CABD + FA_eng.txt), WinKFP (Comfort Mode ZB Finder), and Tool32 (.PRG/.GRP) powered by api64.dll"
+default-run = "BimmerDesk"
 
 [[bin]]
-name = "apex-ediabas-studio"
+name = "BimmerDesk"
 path = "src/main.rs"
+
+[[bin]]
+name = "BimmerDesk-Setup"
+path = "src/installer_main.rs"
 
 [dependencies]
 eframe = "0.31"

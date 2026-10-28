@@ -44,10 +44,14 @@ pub struct EcuFunctionXmlEntry {
     pub title_sv: String,
 }
 
-/// Scans `C:\EDIABAS\ECU` for all `.prg` and `.grp` files.
+/// Scans the configured `EDIABAS\ECU` directory for all `.prg` and `.grp` files.
 pub fn scan_ediabas_ecu_files() -> Vec<PrgFileSummary> {
     let mut list = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(r"C:\EDIABAS\ECU") {
+    let ecu_dir = format!(
+        r"{}\ECU",
+        crate::paths_config::BimmerDeskPaths::global().ediabas_dir
+    );
+    if let Ok(rd) = std::fs::read_dir(&ecu_dir) {
         for entry in rd.filter_map(|e| e.ok()) {
             let p = entry.path();
             let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
