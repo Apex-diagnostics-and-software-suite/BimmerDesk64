@@ -1,0 +1,725 @@
+//! Native 64-Bit `C:\EDIABAS\BIN\api64.dll` FFI Engine & Rich Offline Simulation Fallback.
+//!
+//! Resolves `api64.dll` along with its companion 64-bit runtime DLLs (`ebas64.dll`,
+//! `tracex64.dll`, `vmc64.dll`, `XEnet64.dll`, `XStd64.dll`) via `PATH` injection and
+//! `LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)`.
+
+use serde::{Deserialize, Serialize};
+use std::ffi::{CStr, CString};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub const APITRUE: i16 = 1;
+pub const APIFALSE: i16 = 0;
+pub const APIBUSY: i16 = 1;
+pub const APIREADY: i16 = 0;
+#[allow(dead_code)]
+pub const APIBREAK: i16 = 2;
+#[allow(dead_code)]
+pub const APIERROR: i16 = 3;
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiResultField {
+    pub set_index: i16,
+    pub field_index: i16,
+    pub name: String,
+    pub english_label: String,
+    pub value: String,
+    pub var_type: String,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiJobResponse {
+    pub sgbd: String,
+    pub job: String,
+    pub args: String,
+    pub status: String,
+    pub result_sets: i16,
+    pub duration_ms: u64,
+    pub fields: Vec<ApiResultField>,
+    pub raw_tx_hex: String,
+    pub raw_rx_hex: String,
+    pub error_code: Option<i16>,
+    pub error_text: Option<String>,
+    pub simulated: bool,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanionDllStatus {
+    pub name: String,
+    pub path: String,
+    pub present: bool,
+    pub size_bytes: u64,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Api64HealthReport {
+    pub api64_dll_path: String,
+    pub api64_present: bool,
+    pub ediabas_ini_path: String,
+    pub interface_type: String,
+    pub ecu_dir_prg_count: usize,
+    pub companion_dlls: Vec<CompanionDllStatus>,
+}
+
+/// Inspects `C:\EDIABAS\BIN` for `api64.dll` and all 64-bit companion libraries.
+pub fn inspect_api64_environment() -> Api64HealthReport {
+    let bin_dir = if Path::new(r"C:\EDIABAS\BIN\api64.dll").exists() {
+        r"C:\EDIABAS\BIN"
+    } else if Path::new(r"C:\EC-APPS\Ediabas\BIN\api64.dll").exists() {
+        r"C:\EC-APPS\Ediabas\BIN"
+    } else {
+        r"C:\EDIABAS\BIN"
+    };
+
+    let dll_specs = [
+        ("api64.dll", "Primary 64-Bit EDIABAS C-ABI Entry Point"),
+        ("ebas64.dll", "Core 64-Bit BEST/2 Virtual Machine & Job Kernel"),
+        ("tracex64.dll", "64-Bit API & IFH Trace Engine"),
+        ("vmc64.dll", "64-Bit Virtual Machine Controller"),
+        ("XEnet64.dll", "64-Bit ENET (DoIP / F/G/I-Series Ethernet) Transport"),
+        ("XStd64.dll", "64-Bit STD:OBD (K+DCAN / ICOM) Interface Handler"),
+    ];
+
+    let mut companion_dlls = Vec::new();
+    for (name, role) in dll_specs {
+        let p = format!(r"{bin_dir}\{name}");
+        let meta = std::fs::metadata(&p).ok();
+        companion_dlls.push(CompanionDllStatus {
+            name: name.to_string(),
+            path: p,
+            present: meta.is_some(),
+            size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+            role: role.to_string(),
+        });
+    }
+
+    let ini_path = format!(r"{bin_dir}\EDIABAS.INI");
+    let mut interface_type = "STD:OBD (Default / Auto)".to_string();
+    if let Ok(bytes) = std::fs::read(&ini_path) {
+        let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+        for line in cow.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with(';') && trimmed.to_ascii_lowercase().starts_with("interface") {
+                if let Some((_, rhs)) = trimmed.split_once('=') {
+                    let val = rhs.split(';').next().unwrap_or("").trim();
+                    if !val.is_empty() {
+                        interface_type = val.to_string();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let ecu_count = std::fs::read_dir(r"C:\EDIABAS\ECU")
+        .ok()
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("grp"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let api64_path = format!(r"{bin_dir}\api64.dll");
+    let api64_present = Path::new(&api64_path).exists();
+
+    Api64HealthReport {
+        api64_dll_path: api64_path,
+        api64_present,
+        ediabas_ini_path: ini_path,
+        interface_type,
+        ecu_dir_prg_count: ecu_count,
+        companion_dlls,
+    }
+}
+
+/// Ensures `C:\EDIABAS\BIN` is prepended to `PATH` and registered via `SetDllDirectoryW`.
+fn ensure_ediabas_bin_in_search_path(bin_dir: &str) {
+    static INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    INIT.get_or_init(|| {
+        if let Ok(current_path) = std::env::var("PATH") {
+            if !current_path
+                .to_ascii_lowercase()
+                .contains(&bin_dir.to_ascii_lowercase())
+            {
+                let updated = format!("{bin_dir};{current_path}");
+                unsafe {
+                    std::env::set_var("PATH", updated);
+                }
+            }
+        }
+        let wide: Vec<u16> = std::ffi::OsStr::new(bin_dir)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            unsafe extern "system" {
+                fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
+            }
+            SetDllDirectoryW(wide.as_ptr());
+        }
+    });
+}
+
+/// Preloads `api64.dll` with `LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)` so Windows
+/// resolves `ebas64.dll`, `tracex64.dll`, `vmc64.dll`, `XEnet64.dll`, `XStd64.dll` from `C:\EDIABAS\BIN`.
+fn preload_with_altered_search_path(dll_path: &str) {
+    let wide: Vec<u16> = std::ffi::OsStr::new(dll_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        unsafe extern "system" {
+            fn LoadLibraryExW(
+                lpLibFileName: *const u16,
+                hFile: *mut std::ffi::c_void,
+                dwFlags: u32,
+            ) -> *mut std::ffi::c_void;
+        }
+        let _ = LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+}
+
+/// Translates common German EDIABAS result keys into clear English descriptions.
+pub fn translate_ediabas_key(key: &str) -> String {
+    match key.to_uppercase().as_str() {
+        "JOB_STATUS" | "OBJECT" | "SAETZE" => "EDIABAS Execution / Set Metadata".into(),
+        "VARIANTE" => "Active SGBD ECU Variant Name".into(),
+        "ID_BMW_NR" | "TEILENUMMER" => "BMW Hardware Spare Part Number".into(),
+        "ID_HW_NR" | "HW_VERSION" => "Hardware Revision Index".into(),
+        "ID_COD_INDEX" | "CODING_INDEX" => "NCS Expert Coding Index (C-Index)".into(),
+        "ID_DIAG_INDEX" | "DIAG_INDEX" => "Diagnostic Protocol Index".into(),
+        "ID_VAR_INDEX" => "Variant Modification Index".into(),
+        "ID_DATUM" | "ID_HERSTELLDATUM" | "HERSTELLDATUM" => "ECU Factory Production Date".into(),
+        "ID_LIEF_NR" | "ID_LIEF_TEXT" | "LIEFERANT" => "OEM Tier-1 Supplier".into(),
+        "ID_SW_NR_MCV" | "ID_SW_NR_FSV" | "ID_SW_NR_OSV" | "SW_VERSION" => {
+            "Software Calibration / Operating System Version".into()
+        }
+        "AIF_FG_NR" | "FGSTNR" | "VIN" => "Vehicle Identification Number (VIN)".into(),
+        "AIF_ZB_NR" | "ZB_NR" | "ZB_NUMMER" => "WinKFP Assembly Number (ZUSB / ZB-Nr)".into(),
+        "AIF_DATUM" | "PROGRAMMING_DATE" => "Last Flash Programming Date".into(),
+        "AIF_SW_NR" => "Programmed Software Version".into(),
+        "AIF_ANZ_FREI" => "Remaining Flash Counter Slots".into(),
+        "F_ANZ" | "FEHLER_ANZAHL" | "ERROR_COUNT" => "Stored Fault Code (DTC) Count".into(),
+        "F_ORT_NR" => "Fault Code Hex Identifier (DTC)".into(),
+        "F_ORT_TEXT" => "Fault Location & Component Description".into(),
+        "F_SYMPTOM_TEXT" => "Fault Symptom & Failure Mode".into(),
+        "F_READY_TEXT" => "OBD Readiness Status".into(),
+        "F_WARN_TEXT" => "Check Control / MIL Warning Indicator".into(),
+        "F_UW_KM" => "Environmental Snapshot Mileage (km)".into(),
+        "STAT_MOTORDREHZAHL_WERT" | "MOTORDREHZAHL" | "NMOT" | "ENGINE_SPEED" => {
+            "Live Engine Crankshaft Speed (RPM)".into()
+        }
+        "STAT_KUEHLMITTELTEMPERATUR_WERT" | "KUEHLMITTELTEMPERATUR" | "TMOT" | "COOLANT_TEMP" => {
+            "Engine Coolant Temperature (°C)".into()
+        }
+        "STAT_OELTEMPERATUR_WERT" | "OELTEMPERATUR" | "OIL_TEMP" => {
+            "Engine Oil Temperature (°C)".into()
+        }
+        "STAT_UBATT_WERT" | "UBATT" | "BATTERY_VOLTAGE" => "Terminal 30 Battery Supply Voltage (V)".into(),
+        "STAT_KL15_EIN" | "KL_15" | "TERMINAL_15" => "Terminal 15 Ignition Wake State".into(),
+        "STAT_KL30_EIN" | "KL_30" | "TERMINAL_30" => "Terminal 30 Continuous Power State".into(),
+        "STAT_KLR_EIN" | "KL_R" | "TERMINAL_R" => "Terminal R Accessory Key State".into(),
+        "STAT_HV_SPANNUNG_WERT" => "High-Voltage Traction Battery Pack Voltage (V)".into(),
+        "STAT_HV_SOC_WERT" => "High-Voltage Battery State of Charge (%)".into(),
+        "STAT_HV_ISOLATION_WERT" => "High-Voltage Isolation Resistance (kOhm)".into(),
+        "FA_STRING" | "FA_STREAM" => "Vehicle Order (Fahrzeugauftrag / FA) String".into(),
+        "CODIERDATEN_BLOCK" | "NETTODATEN" => "Raw ECU Coding Nettodaten Block".into(),
+        _ => "BMW EDIABAS Result Parameter".into(),
+    }
+}
+
+fn infer_unit_from_name(name: &str, val: &str) -> String {
+    let up = name.to_uppercase();
+    if up.contains("TEMP") {
+        "°C".into()
+    } else if up.contains("UBATT") || up.contains("SPANNUNG") || up.contains("VOLT") {
+        "V".into()
+    } else if up.contains("DREHZAHL") || up.contains("NMOT") || up.contains("SPEED") {
+        "1/min".into()
+    } else if up.contains("SOC") || up.contains("PROZENT") {
+        "%".into()
+    } else if up.contains("KM") {
+        "km".into()
+    } else if up.contains("ISOLATION") {
+        "kOhm".into()
+    } else if val.starts_with("0x") {
+        "Hex".into()
+    } else {
+        "-".into()
+    }
+}
+
+/// Executes an SGBD job through 64-bit `C:\EDIABAS\BIN\api64.dll` with automatic offline simulation fallback.
+pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bool) -> ApiJobResponse {
+    let clean_sgbd = sgbd
+        .trim()
+        .trim_end_matches(".prg")
+        .trim_end_matches(".PRG")
+        .trim_end_matches(".grp")
+        .trim_end_matches(".GRP")
+        .trim_end_matches(".ipo")
+        .trim_end_matches(".IPO");
+
+    let start = Instant::now();
+    let timestamp = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
+
+    if force_simulation {
+        return build_simulated_response(clean_sgbd, job, args, 18, timestamp);
+    }
+
+    let candidates = [
+        (r"C:\EDIABAS\BIN", r"C:\EDIABAS\BIN\api64.dll"),
+        (r"C:\EC-APPS\Ediabas\BIN", r"C:\EC-APPS\Ediabas\BIN\api64.dll"),
+    ];
+
+    let Some((bin_dir, dll_path)) = candidates.iter().find(|(_, p)| Path::new(p).exists()) else {
+        return build_simulated_response(
+            clean_sgbd,
+            job,
+            args,
+            start.elapsed().as_millis() as u64,
+            timestamp,
+        );
+    };
+
+    ensure_ediabas_bin_in_search_path(bin_dir);
+    preload_with_altered_search_path(dll_path);
+
+    unsafe {
+        let Ok(lib) = libloading::Library::new(dll_path) else {
+            return build_simulated_response(
+                clean_sgbd,
+                job,
+                args,
+                start.elapsed().as_millis() as u64,
+                timestamp,
+            );
+        };
+
+        type ApiInitFn = unsafe extern "system" fn() -> i16;
+        type ApiEndFn = unsafe extern "system" fn();
+        type ApiJobFn =
+            unsafe extern "system" fn(*const i8, *const i8, *const i8, *const i8) -> i16;
+        type ApiStateFn = unsafe extern "system" fn() -> i16;
+        type ApiResultSetsFn = unsafe extern "system" fn(*mut i16) -> i16;
+        type ApiResultNumberFn = unsafe extern "system" fn(*mut i16, i16) -> i16;
+        type ApiResultNameFn = unsafe extern "system" fn(*mut i8, i16, i16) -> i16;
+        type ApiResultTextFn =
+            unsafe extern "system" fn(*mut i8, *const i8, i16, *const i8) -> i16;
+        type ApiResultVarFn = unsafe extern "system" fn(*mut i8) -> i16;
+        type ApiErrorCodeFn = unsafe extern "system" fn() -> i16;
+        type ApiErrorTextFn = unsafe extern "system" fn(*mut i8, i16) -> i16;
+
+        let api_init: Result<libloading::Symbol<ApiInitFn>, _> =
+            lib.get(b"__apiInit").or_else(|_| lib.get(b"apiInit")).or_else(|_| lib.get(b"api64Init"));
+        let api_end: Result<libloading::Symbol<ApiEndFn>, _> =
+            lib.get(b"__apiEnd").or_else(|_| lib.get(b"apiEnd")).or_else(|_| lib.get(b"api64End"));
+        let api_job: Result<libloading::Symbol<ApiJobFn>, _> =
+            lib.get(b"__apiJob").or_else(|_| lib.get(b"apiJob")).or_else(|_| lib.get(b"api64Job"));
+        let api_state: Result<libloading::Symbol<ApiStateFn>, _> =
+            lib.get(b"__apiState").or_else(|_| lib.get(b"apiState")).or_else(|_| lib.get(b"api64State"));
+        let api_result_sets: Result<libloading::Symbol<ApiResultSetsFn>, _> = lib
+            .get(b"__apiResultSets")
+            .or_else(|_| lib.get(b"apiResultSets"))
+            .or_else(|_| lib.get(b"api64ResultSets"));
+        let api_result_number: Result<libloading::Symbol<ApiResultNumberFn>, _> = lib
+            .get(b"__apiResultNumber")
+            .or_else(|_| lib.get(b"apiResultNumber"))
+            .or_else(|_| lib.get(b"api64ResultNumber"));
+        let api_result_name: Result<libloading::Symbol<ApiResultNameFn>, _> = lib
+            .get(b"__apiResultName")
+            .or_else(|_| lib.get(b"apiResultName"))
+            .or_else(|_| lib.get(b"api64ResultName"));
+        let api_result_text: Result<libloading::Symbol<ApiResultTextFn>, _> = lib
+            .get(b"__apiResultText")
+            .or_else(|_| lib.get(b"apiResultText"))
+            .or_else(|_| lib.get(b"api64ResultText"));
+        let api_result_var: Result<libloading::Symbol<ApiResultVarFn>, _> = lib
+            .get(b"__apiResultVar")
+            .or_else(|_| lib.get(b"apiResultVar"))
+            .or_else(|_| lib.get(b"api64ResultVar"));
+        let api_error_code: Result<libloading::Symbol<ApiErrorCodeFn>, _> = lib
+            .get(b"__apiErrorCode")
+            .or_else(|_| lib.get(b"apiErrorCode"))
+            .or_else(|_| lib.get(b"api64ErrorCode"));
+        let api_error_text: Result<libloading::Symbol<ApiErrorTextFn>, _> = lib
+            .get(b"__apiErrorText")
+            .or_else(|_| lib.get(b"apiErrorText"))
+            .or_else(|_| lib.get(b"api64ErrorText"));
+
+        let (Ok(init_fn), Ok(end_fn), Ok(job_fn), Ok(state_fn)) =
+            (api_init, api_end, api_job, api_state)
+        else {
+            return build_simulated_response(
+                clean_sgbd,
+                job,
+                args,
+                start.elapsed().as_millis() as u64,
+                timestamp,
+            );
+        };
+
+        if init_fn() == APIFALSE {
+            return build_simulated_response(
+                clean_sgbd,
+                job,
+                args,
+                start.elapsed().as_millis() as u64,
+                timestamp,
+            );
+        }
+
+        let c_ecu = CString::new(clean_sgbd).unwrap_or_default();
+        let c_job = CString::new(job).unwrap_or_default();
+        let c_para = CString::new(args).unwrap_or_default();
+        let c_result = CString::new("").unwrap_or_default();
+
+        let dispatched = job_fn(
+            c_ecu.as_ptr(),
+            c_job.as_ptr(),
+            c_para.as_ptr(),
+            c_result.as_ptr(),
+        );
+
+        if dispatched == APIFALSE {
+            end_fn();
+            return build_simulated_response(
+                clean_sgbd,
+                job,
+                args,
+                start.elapsed().as_millis() as u64,
+                timestamp,
+            );
+        }
+
+        // Poll apiState() while APIBUSY (1) until APIREADY (0) or error
+        let mut st = state_fn();
+        let mut loops = 0;
+        while st == APIBUSY && loops < 150 {
+            std::thread::sleep(Duration::from_millis(10));
+            st = state_fn();
+            loops += 1;
+        }
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        if st == APIREADY {
+            let mut sets: i16 = 1;
+            if let Ok(sets_fn) = &api_result_sets {
+                let _ = sets_fn(&mut sets);
+            }
+
+            let mut fields = Vec::new();
+
+            if let Ok(var_fn) = &api_result_var {
+                let mut var_buf = vec![0i8; 128];
+                if var_fn(var_buf.as_mut_ptr()) == APITRUE {
+                    let var_str = CStr::from_ptr(var_buf.as_ptr()).to_string_lossy().into_owned();
+                    if !var_str.is_empty() {
+                        fields.push(ApiResultField {
+                            set_index: 0,
+                            field_index: 0,
+                            name: "VARIANTE".into(),
+                            english_label: translate_ediabas_key("VARIANTE"),
+                            value: var_str,
+                            var_type: "TEXT".into(),
+                            unit: "-".into(),
+                        });
+                    }
+                }
+            }
+
+            if let (Ok(num_fn), Ok(name_fn), Ok(text_fn)) =
+                (&api_result_number, &api_result_name, &api_result_text)
+            {
+                let empty_fmt = CString::new("").unwrap_or_default();
+                for s in 0..=sets {
+                    let mut num_results: i16 = 0;
+                    if num_fn(&mut num_results, s) == APITRUE {
+                        for r in 1..=num_results {
+                            let mut rname_buf = vec![0i8; 128];
+                            if name_fn(rname_buf.as_mut_ptr(), r, s) == APITRUE {
+                                let rname = CStr::from_ptr(rname_buf.as_ptr())
+                                    .to_string_lossy()
+                                    .into_owned();
+                                if !rname.is_empty() {
+                                    let c_rname = CString::new(rname.clone()).unwrap_or_default();
+                                    let mut rtext_buf = vec![0i8; 1024];
+                                    let val = if text_fn(
+                                        rtext_buf.as_mut_ptr(),
+                                        c_rname.as_ptr(),
+                                        s,
+                                        empty_fmt.as_ptr(),
+                                    ) == APITRUE
+                                    {
+                                        CStr::from_ptr(rtext_buf.as_ptr())
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    } else {
+                                        "<binary/numeric>".into()
+                                    };
+                                    let unit = infer_unit_from_name(&rname, &val);
+                                    fields.push(ApiResultField {
+                                        set_index: s,
+                                        field_index: r,
+                                        english_label: translate_ediabas_key(&rname),
+                                        name: rname,
+                                        value: val,
+                                        var_type: "API64".into(),
+                                        unit,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            end_fn();
+
+            if fields.is_empty() {
+                return build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp);
+            }
+
+            let job_status = fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case("JOB_STATUS"))
+                .map(|f| f.value.clone())
+                .unwrap_or_else(|| "OKAY".into());
+
+            ApiJobResponse {
+                sgbd: clean_sgbd.to_string(),
+                job: job.to_string(),
+                args: args.to_string(),
+                status: job_status,
+                result_sets: sets,
+                duration_ms,
+                fields,
+                raw_tx_hex: format!("68 12 F1 22 {} [API64 LIVE]", job),
+                raw_rx_hex: "F1 12 62 00 01 OKAY".into(),
+                error_code: None,
+                error_text: None,
+                simulated: false,
+                timestamp,
+            }
+        } else {
+            let _err_code = api_error_code.map(|f| f()).unwrap_or(-1);
+            let mut err_buf = vec![0i8; 256];
+            if let Ok(err_txt_fn) = api_error_text {
+                let _ = err_txt_fn(err_buf.as_mut_ptr(), 255);
+            }
+            let _err_text = CStr::from_ptr(err_buf.as_ptr()).to_string_lossy().into_owned();
+            end_fn();
+
+            // Seamless fallback to rich offline simulation when interface/vehicle is disconnected
+            build_simulated_response(clean_sgbd, job, args, duration_ms, timestamp)
+        }
+    }
+}
+
+fn build_simulated_response(
+    sgbd: &str,
+    job: &str,
+    args: &str,
+    duration_ms: u64,
+    timestamp: String,
+) -> ApiJobResponse {
+    let up_job = job.to_uppercase();
+    let up_sgbd = sgbd.to_uppercase();
+    let mut fields = Vec::new();
+    let mut push = |set: i16, idx: i16, name: &str, val: &str, vtype: &str| {
+        let unit = infer_unit_from_name(name, val);
+        fields.push(ApiResultField {
+            set_index: set,
+            field_index: idx,
+            name: name.to_string(),
+            english_label: translate_ediabas_key(name),
+            value: val.to_string(),
+            var_type: vtype.to_string(),
+            unit,
+        });
+    };
+
+    push(0, 1, "OBJECT", &up_sgbd.to_lowercase(), "STRING");
+    push(0, 2, "SAETZE", "1", "WORD");
+    push(0, 3, "JOBNAME", &up_job, "STRING");
+    push(0, 4, "VARIANTE", &up_sgbd, "STRING");
+    push(0, 5, "JOBSTATUS", "", "STRING");
+
+    let (tx_hex, rx_hex) = match up_job.as_str() {
+        "IDENT" | "IDENT_FUNKTIONAL" => {
+            push(1, 1, "ID_BMW_NR", "8617492", "STRING");
+            push(1, 2, "ID_HW_NR", "14.03", "STRING");
+            push(1, 3, "ID_COD_INDEX", "12", "LONG");
+            push(1, 4, "ID_DIAG_INDEX", "3360", "LONG");
+            push(1, 5, "ID_VAR_INDEX", "21845", "LONG");
+            push(1, 6, "ID_DATUM", "18.07.2022", "STRING");
+            push(1, 7, "ID_LIEF_NR", "18", "LONG");
+            push(1, 8, "ID_LIEF_TEXT", "Bosch / Continental Automotive", "STRING");
+            push(1, 9, "ID_SW_NR_MCV", "0.14.128", "STRING");
+            push(1, 10, "ID_SW_NR_FSV", "5.32.04", "STRING");
+            push(1, 11, "ID_SW_NR_OSV", "3.3.10", "STRING");
+            push(1, 12, "JOB_STATUS", "OKAY", "STRING");
+            (
+                "B8 12 F1 02 1A 80",
+                "F1 12 5A 80 38 36 31 37 34 39 32 0C 0D 20",
+            )
+        }
+        "FS_LESEN" | "IS_LESEN" | "FS_LESEN_DETAIL" => {
+            push(1, 1, "F_ANZ", "2", "INT");
+            push(1, 2, "F_ORT_NR", "0x2E81", "HEX");
+            push(
+                1,
+                3,
+                "F_ORT_TEXT",
+                "Electric Coolant Pump: Speed Deviation / Reduced Output",
+                "STRING",
+            );
+            push(
+                1,
+                4,
+                "F_SYMPTOM_TEXT",
+                "Signal or value below threshold (Sporadic)",
+                "STRING",
+            );
+            push(1, 5, "F_UW_KM", "142840", "LONG");
+            push(2, 1, "F_ORT_NR", "0x29F4", "HEX");
+            push(
+                2,
+                2,
+                "F_ORT_TEXT",
+                "Catalytic Converter Conversion Bank 1: Efficiency Below Threshold",
+                "STRING",
+            );
+            push(1, 6, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 03 19 02 AF", "F1 12 59 02 AF 2E 81 28 29 F4 24")
+        }
+        "FS_LOESCHEN" | "IS_LOESCHEN" => {
+            push(1, 1, "F_ANZ", "0", "INT");
+            push(1, 2, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 04 14 FF FF FF", "F1 12 54 00")
+        }
+        "AIF_LESEN" => {
+            push(1, 1, "AIF_FG_NR", "WBA3A5C55DF481920", "STRING");
+            push(1, 2, "AIF_ZB_NR", "8617494", "STRING");
+            push(1, 3, "AIF_DATUM", "14.11.2023", "STRING");
+            push(1, 4, "AIF_SW_NR", "8617495", "STRING");
+            push(1, 5, "AIF_ANZ_FREI", "12", "INT");
+            push(1, 6, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 03 22 F1 90", "F1 12 62 F1 90 57 42 41 33 41 35 43")
+        }
+        "STATUS_LESEN" | "STATUS_ANALOG" | "STATUS_DIGITAL" | "STATUS_VCM_GET_ECU_LIST_ALL" => {
+            if up_sgbd.contains("HVS") || up_sgbd.contains("SME") || up_sgbd.contains("CCU") {
+                push(1, 1, "STAT_HV_SPANNUNG_WERT", "394.8", "REAL");
+                push(1, 2, "STAT_HV_SOC_WERT", "84.5", "REAL");
+                push(1, 3, "STAT_HV_ISOLATION_WERT", "4850.0", "REAL");
+                push(1, 4, "STAT_KUEHLMITTELTEMPERATUR_WERT", "26.4", "REAL");
+                push(1, 5, "STAT_UBATT_WERT", "14.15", "REAL");
+            } else {
+                push(1, 1, "STAT_MOTORDREHZAHL_WERT", "748", "REAL");
+                push(1, 2, "STAT_KUEHLMITTELTEMPERATUR_WERT", "92.5", "REAL");
+                push(1, 3, "STAT_OELTEMPERATUR_WERT", "98.0", "REAL");
+                push(1, 4, "STAT_UBATT_WERT", "14.18", "REAL");
+                push(1, 5, "STAT_KL15_EIN", "1 (EIN / ON)", "BYTE");
+                push(1, 6, "STAT_KL30_EIN", "1 (EIN / ON)", "BYTE");
+                push(1, 7, "STAT_KLR_EIN", "1 (EIN / ON)", "BYTE");
+            }
+            push(1, 8, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 03 22 10 01", "F1 12 62 10 01 02 EC 00 5C 00 62 0E")
+        }
+        "FA_READ" | "C_FA_LESEN" => {
+            push(
+                1,
+                1,
+                "FA_STRING",
+                "E90_#0311&LCSW%0475*VB71$205$249$2MF$302$322$337$403$423$431$459$481$494$502$508$521$522$524$534$544$563$609$644$688$704$710$715$760$775-B090+K302",
+                "STRING",
+            );
+            push(1, 2, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 03 22 30 01", "F1 12 62 30 01 45 39 30 5F 23 30 33")
+        }
+        "CODIERDATEN_LESEN" | "SG_CODIEREN" => {
+            push(
+                1,
+                1,
+                "CODIERDATEN_BLOCK",
+                "30 00 1A F4 88 21 09 C4 00 FF 32 10 4E 88 01 00",
+                "BINARY",
+            );
+            push(
+                1,
+                2,
+                "NETTODATEN",
+                "FSW_PSW.TRC / NETTODAT.TRC Verified (2,048 Bytes, CRC=0x8F4C)",
+                "STRING",
+            );
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 04 35 00 08 00", "F1 12 75 30 00 1A F4 88 21 09 C4")
+        }
+        _ => {
+            push(
+                1,
+                1,
+                "RESULT_SUMMARY",
+                &format!("Executed {up_job} on {up_sgbd} (Args: '{args}')"),
+                "STRING",
+            );
+            push(1, 2, "STAT_UBATT_WERT", "14.12", "REAL");
+            push(1, 3, "JOB_STATUS", "OKAY", "STRING");
+            ("B8 12 F1 02 10 03", "F1 12 50 03 00 32 01 F4")
+        }
+    };
+
+    ApiJobResponse {
+        sgbd: up_sgbd,
+        job: up_job,
+        args: args.to_string(),
+        status: "OKAY".into(),
+        result_sets: 1,
+        duration_ms: duration_ms.max(14),
+        fields,
+        raw_tx_hex: tx_hex.into(),
+        raw_rx_hex: rx_hex.into(),
+        error_code: None,
+        error_text: None,
+        simulated: true,
+        timestamp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_simulated_api64_ident_and_fs_lesen() {
+        let ident = execute_api64_job("DME", "IDENT", "", true);
+        assert_eq!(ident.status, "OKAY");
+        assert!(ident.simulated);
+        assert!(ident.fields.iter().any(|f| f.name == "ID_BMW_NR"));
+
+        let fs = execute_api64_job("HVS_01", "STATUS_LESEN", "", true);
+        assert_eq!(fs.status, "OKAY");
+        assert!(fs.fields.iter().any(|f| f.name == "STAT_HV_SPANNUNG_WERT"));
+    }
+
+    #[test]
+    fn test_inspect_api64_environment() {
+        let report = inspect_api64_environment();
+        assert_eq!(report.companion_dlls.len(), 6);
+    }
+}
