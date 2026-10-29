@@ -121,6 +121,17 @@ struct ApexEdiabasStudioApp {
     live_speed: f32,
     live_iat: f32,
 
+    // Chassis & ABS / DSC Live Telemetry
+    live_wheel_fl: f32,
+    live_wheel_fr: f32,
+    live_wheel_rl: f32,
+    live_wheel_rr: f32,
+    live_brake_press: f32,
+    live_lat_accel: f32,
+    live_steer_angle: f32,
+    live_asc_button: bool,
+    live_brake_switch: bool,
+
     // Raw Output & Results Drawer
     results_drawer_height: f32,
     results_filter_text: String,
@@ -293,6 +304,15 @@ impl ApexEdiabasStudioApp {
             live_throttle: 0.0,
             live_speed: 0.0,
             live_iat: 20.0,
+            live_wheel_fl: 0.0,
+            live_wheel_fr: 0.0,
+            live_wheel_rl: 0.0,
+            live_wheel_rr: 0.0,
+            live_brake_press: 0.0,
+            live_lat_accel: 0.0,
+            live_steer_angle: 0.0,
+            live_asc_button: false,
+            live_brake_switch: false,
             results_drawer_height: 360.0,
             results_filter_text: String::new(),
             icom_ip_input: api64_health.remote_host.clone(),
@@ -400,6 +420,16 @@ impl ApexEdiabasStudioApp {
             self.live_throttle = ((t * 0.4).sin().max(0.0) * 88.0).max(1.5);
             self.live_speed = ((t * 0.2).sin().max(0.0) * 115.0).max(0.0);
             self.live_iat = 24.0 + (t * 0.1).sin() * 4.0;
+            // Simulated chassis telemetry
+            self.live_wheel_fl = self.live_speed;
+            self.live_wheel_fr = self.live_speed;
+            self.live_wheel_rl = (self.live_speed * 1.002).max(0.0);
+            self.live_wheel_rr = (self.live_speed * 0.998).max(0.0);
+            self.live_brake_press = if (t * 0.1).sin() > 0.6 { 28.5 + (t * 2.0).sin() * 8.0 } else { 0.0 };
+            self.live_lat_accel = (t * 0.3).sin() * 0.45;
+            self.live_steer_angle = (t * 0.3).sin() * 42.0;
+            self.live_asc_button = false;
+            self.live_brake_switch = self.live_brake_press > 2.0;
             return;
         }
 
@@ -408,17 +438,21 @@ impl ApexEdiabasStudioApp {
 
         let candidate_jobs: &[&str] = match sgbd_clean.as_str() {
             "ms410ds3" => &[
-                "STATUS_ANALOG",
-                "STATUS_MESSWERTE",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
                 "STATUS_UBATT",
                 "STATUS_DKP_VOLT",
                 "STATUS_AN_LUFTTEMPERATUR",
                 "STATUS_GESCHWINDIGKEIT",
+                "STATUS_LMM",
+            ],
+            "dsc57" | "dsc3" | "asc5" | "asc57" | "abs5" | "mk20" | "mk60" | "dsc_60" => &[
+                "STATUS_IO_LESEN_GESCHW",
+                "STATUS_IO_LESEN_ANALOG",
+                "STATUS_IO_LESEN_DIGITAL",
+                "STATUS_IO_LESEN",
             ],
             "ms420ds0" => &[
-                "STATUS_ANALOG",
                 "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
@@ -428,7 +462,6 @@ impl ApexEdiabasStudioApp {
                 "STATUS_GESCHWINDIGKEIT",
             ],
             "ms430ds0" => &[
-                "STATUS_ANALOG",
                 "STATUS_MESSWERTEBLOCK",
                 "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
@@ -436,7 +469,6 @@ impl ApexEdiabasStudioApp {
                 "STATUS_UBATT",
             ],
             "d50m57" => &[
-                "STATUS_ANALOG",
                 "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_KUEHLMITTELTEMPERATUR",
@@ -444,7 +476,6 @@ impl ApexEdiabasStudioApp {
                 "STATUS_FAHRGESCHWINDIGKEIT",
             ],
             "me72" => &[
-                "STATUS_ANALOG",
                 "STATUS_MESSWERTBLOCK_1",
                 "STATUS_MOTORDREHZAHL",
                 "STATUS_MOTORTEMPERATUR",
@@ -452,11 +483,11 @@ impl ApexEdiabasStudioApp {
                 "STATUS_DKP_WINKEL",
             ],
             _ => &[
-                "STATUS_ANALOG",
+                "STATUS_IO_LESEN_GESCHW",
+                "STATUS_IO_LESEN_ANALOG",
                 "STATUS_MESSWERTBLOCK_1",
-                "STATUS_MESSWERTEBLOCK",
-                "STATUS_LESEN",
                 "STATUS_MOTORDREHZAHL",
+                "STATUS_LESEN",
             ],
         };
 
@@ -481,7 +512,21 @@ impl ApexEdiabasStudioApp {
         for f in &resp.fields {
             let name = f.name.to_uppercase();
             if let Some(num) = parse_num(&f.value) {
-                if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
+                if name.contains("RAD_GESCHW_VL") || (name.contains("RAD") && name.contains("VL")) {
+                    self.live_wheel_fl = num;
+                } else if name.contains("RAD_GESCHW_VR") || (name.contains("RAD") && name.contains("VR")) {
+                    self.live_wheel_fr = num;
+                } else if name.contains("RAD_GESCHW_HL") || (name.contains("RAD") && name.contains("HL")) {
+                    self.live_wheel_rl = num;
+                } else if name.contains("RAD_GESCHW_HR") || (name.contains("RAD") && name.contains("HR")) {
+                    self.live_wheel_rr = num;
+                } else if name.contains("DRUCK") || name.contains("BREMSDRUCK") {
+                    self.live_brake_press = num;
+                } else if name.contains("QUERBESCHLEUNIGUNG") {
+                    self.live_lat_accel = num;
+                } else if name.contains("LENKWINKEL") || name.contains("LWS") {
+                    self.live_steer_angle = num;
+                } else if name.contains("DREHZAHL") || name.contains("RPM") || name.contains("NMOT") {
                     self.live_rpm = num;
                 } else if name.contains("KUEHL") || name.contains("MOTORTEMP") || name.contains("COOLANT") || name.contains("TMOT") {
                     self.live_coolant = num;
@@ -496,6 +541,11 @@ impl ApexEdiabasStudioApp {
                 } else if name.contains("OEL") || name.contains("OIL") || name.contains("TOEL") {
                     self.live_oil_temp = num;
                 }
+            }
+            if name.contains("PASSIVTASTER") || name.contains("ASC_TASTER") {
+                self.live_asc_button = f.value.contains('1') || f.value.to_uppercase().contains("EIN") || f.value.to_uppercase().contains("TRUE");
+            } else if name.contains("BREMSLICHT") || name.contains("BLS") {
+                self.live_brake_switch = f.value.contains('1') || f.value.to_uppercase().contains("EIN") || f.value.to_uppercase().contains("TRUE");
             }
         }
         self.last_response = Some(resp);
@@ -1320,6 +1370,7 @@ impl ApexEdiabasStudioApp {
                 match self.inpa_sub_tab {
                     InpaSubTab::QuickActions => {
                         let mut switch_to_activations = false;
+                        let mut switch_to_live_gauges = false;
                         if let Some(ref dis) = self.disassembled_ipo {
                             ui.label(
                                 RichText::new("Click any diagnostic function below:")
@@ -1347,6 +1398,11 @@ impl ApexEdiabasStudioApp {
                                                 || sk.title_de.contains("Ansteuern")
                                             {
                                                 switch_to_activations = true;
+                                            } else if sk.key_label == "F5"
+                                                || sk.title_en.contains("Status")
+                                                || sk.title_de.contains("Status")
+                                            {
+                                                switch_to_live_gauges = true;
                                             } else {
                                                 job_to_run = Some(sk.default_job.clone());
                                             }
@@ -1362,6 +1418,11 @@ impl ApexEdiabasStudioApp {
                             self.inpa_sub_tab = InpaSubTab::Activations;
                             self.live_gauges_polling = true;
                             self.poll_live_gauges(true);
+                        } else if switch_to_live_gauges {
+                            self.inpa_sub_tab = InpaSubTab::LiveGauges;
+                            self.live_target_sgbd = target_sgbd.clone();
+                            self.live_gauges_polling = true;
+                            self.poll_live_gauges(true);
                         }
 
                         ui.add_space(12.0);
@@ -1370,6 +1431,8 @@ impl ApexEdiabasStudioApp {
 
                         // Clean inline summary of the latest response
                         if let Some(ref resp) = self.last_response {
+                            let is_dtc_job = resp.job.contains("FS_LESEN") || resp.job.contains("FEHLER") || resp.job.contains("IS_LESEN");
+
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -1379,15 +1442,105 @@ impl ApexEdiabasStudioApp {
                                     .strong()
                                     .color(Color32::WHITE),
                                 );
-                                status_badge(ui, &resp.status, COLOR_SUCCESS);
+                                status_badge(ui, &resp.status, if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER });
+                                ui.label(RichText::new(format!("{} fields | {} ms", resp.fields.len(), resp.duration_ms)).color(COLOR_TEXT_MUTED).size(12.0));
                             });
                             ui.add_space(4.0);
+
+                            if is_dtc_job {
+                                let fault_count = resp.fields.iter()
+                                    .find(|f| f.name == "F_ANZ" || f.name == "FEHLER_ANZAHL" || f.name == "F_ART_ANZ")
+                                    .and_then(|f| f.value.trim().parse::<u32>().ok())
+                                    .unwrap_or_else(|| {
+                                        resp.fields.iter().filter(|f| f.name == "F_ORT_NR" || f.name.starts_with("F_ORT")).count() as u32
+                                    });
+
+                                if fault_count == 0 {
+                                    egui::Frame::NONE
+                                        .fill(Color32::from_rgb(18, 40, 28))
+                                        .stroke(Stroke::new(1.0_f32, COLOR_SUCCESS))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new("✓ No Diagnostic Fault Codes Stored (Fehlerspeicher sauber)").strong().color(COLOR_SUCCESS).size(13.0));
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    status_badge(ui, "ECU MEMORY CLEAN", COLOR_SUCCESS);
+                                                });
+                                            });
+                                        });
+                                } else {
+                                    // Parse DTC records
+                                    let mut dtc_groups: std::collections::BTreeMap<i16, Vec<&api64::ApiResultField>> = std::collections::BTreeMap::new();
+                                    for f in &resp.fields {
+                                        if f.set_index >= 1 {
+                                            dtc_groups.entry(f.set_index).or_default().push(f);
+                                        }
+                                    }
+                                    if dtc_groups.is_empty() {
+                                        dtc_groups.insert(1, resp.fields.iter().collect());
+                                    }
+
+                                    ScrollArea::vertical()
+                                        .id_salt("inpa_dtc_cards_scroll")
+                                        .max_height(280.0)
+                                        .show(ui, |ui| {
+                                            for (_set_idx, fields) in &dtc_groups {
+                                                let ort_nr = fields.iter().find(|f| f.name == "F_ORT_NR" || f.name.contains("ORT_NR")).map(|f| f.value.as_str()).unwrap_or("");
+                                                let ort_text = fields.iter().find(|f| f.name == "F_ORT_TEXT" || f.name.contains("ORT_TEXT")).map(|f| f.value.as_str()).unwrap_or("Unknown Fault Location");
+                                                let art_text = fields.iter().find(|f| f.name == "F_ART_TEXT" || f.name.starts_with("F_ART") || f.name.contains("SYMPTOM")).map(|f| f.value.as_str()).unwrap_or("");
+                                                let hfk = fields.iter().find(|f| f.name == "F_HFK" || f.name.contains("HAEUFIG")).map(|f| f.value.as_str()).unwrap_or("");
+                                                let freeze_km = fields.iter().find(|f| f.name == "F_UW_KM").map(|f| f.value.as_str()).unwrap_or("");
+
+                                                if ort_nr.is_empty() && ort_text == "Unknown Fault Location" {
+                                                    continue;
+                                                }
+
+                                                egui::Frame::NONE
+                                                    .fill(Color32::from_rgb(32, 22, 28))
+                                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(180, 50, 60)))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .inner_margin(egui::Margin::symmetric(14, 10))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            let hex_display = if let Ok(n) = ort_nr.parse::<u32>() { format!("{ort_nr} (0x{n:02X})") } else { ort_nr.to_string() };
+                                                            status_badge(ui, &format!("FAULT CODE: {hex_display}"), COLOR_DANGER);
+                                                            ui.label(RichText::new(ort_text).strong().color(Color32::WHITE).size(13.5));
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                if !hfk.is_empty() {
+                                                                    ui.label(RichText::new(format!("Frequency: {hfk}")).color(COLOR_TEXT_SECONDARY).size(12.0));
+                                                                }
+                                                            });
+                                                        });
+                                                        if !art_text.is_empty() {
+                                                            ui.add_space(2.0);
+                                                            ui.label(RichText::new(format!("Failure Mode / Symptom: {art_text}")).color(Color32::from_rgb(255, 180, 180)).size(12.0));
+                                                        }
+                                                        if !freeze_km.is_empty() {
+                                                            ui.add_space(3.0);
+                                                            ui.label(RichText::new(format!("Snapshot Mileage: {freeze_km} km")).size(11.5).color(COLOR_TEXT_MUTED));
+                                                        }
+                                                    });
+                                                ui.add_space(6.0);
+                                            }
+                                        });
+                                }
+                                ui.add_space(6.0);
+                            }
+
                             ScrollArea::vertical()
                                 .id_salt("inpa_inline_summary")
-                                .max_height(200.0)
+                                .max_height(380.0)
                                 .show(ui, |ui| {
-                                    for f in resp.fields.iter().filter(|f| f.set_index >= 1) {
+                                    for f in resp.fields.iter().filter(|f| f.set_index >= 1 || resp.fields.len() < 5) {
                                         ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(&f.name)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(COLOR_ACCENT_HOVER)
+                                                    .size(12.0),
+                                            );
                                             ui.label(
                                                 RichText::new(&f.english_label)
                                                     .size(12.0)
@@ -1542,31 +1695,33 @@ impl ApexEdiabasStudioApp {
                             }
 
                             ui.separator();
-                            ui.label(RichText::new("Target Engine SGBD:").strong().size(12.0));
+                            ui.label(RichText::new("Target SGBD:").strong().size(12.0));
                             egui::ComboBox::from_id_salt("live_target_engine_picker")
-                                .width(170.0)
+                                .width(185.0)
                                 .selected_text(&self.live_target_sgbd)
                                 .show_ui(ui, |ui| {
                                     for (sg, label) in [
                                         ("ms410ds3", "ms410ds3 (E36/E39 M52)"),
+                                        ("dsc57", "dsc57 (E39/E38/E53 DSC 5.7)"),
+                                        ("asc5", "asc5 (E39 ASC 5)"),
+                                        ("dsc_60", "dsc_60 (E46 MK60 DSC)"),
                                         ("ms420ds0", "ms420ds0 (E39/E46 M52TU)"),
                                         ("ms430ds0", "ms430ds0 (E39/E46/E53 M54)"),
                                         ("d50m57", "d50m57 (E39 525d/530d M57)"),
                                         ("me72", "me72 (E39 535i/540i M62TU)"),
                                         ("msd80", "msd80 (E90/E60 N54/N53)"),
-                                        ("mevd172", "mevd172 (F-Series N55)"),
                                     ] {
                                         ui.selectable_value(&mut self.live_target_sgbd, sg.to_string(), label);
                                     }
                                 });
                             ui.add(egui::TextEdit::singleline(&mut self.live_target_sgbd).desired_width(85.0));
 
-                            // Quick Engine Chips
+                            // Quick SGBD Chips
                             for (chip_sgbd, chip_label) in [
                                 ("ms410ds3", "M52 (MS41)"),
-                                ("ms420ds0", "M52TU (MS42)"),
+                                ("dsc57", "E39 DSC 5.7"),
+                                ("asc5", "E39 ASC 5"),
                                 ("ms430ds0", "M54 (MS43)"),
-                                ("d50m57", "M57 3.0d"),
                             ] {
                                 if ui.small_button(chip_label).clicked() {
                                     self.live_target_sgbd = chip_sgbd.into();
@@ -1575,38 +1730,140 @@ impl ApexEdiabasStudioApp {
                         });
                         ui.add_space(10.0);
 
-                        let gauges = [
-                            ("Engine Speed (RPM)", self.live_rpm, 7000.0_f32, "1/min", COLOR_ACCENT),
-                            ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", if self.live_coolant > 105.0 { COLOR_DANGER } else if self.live_coolant > 75.0 { COLOR_SUCCESS } else { COLOR_ACCENT_HOVER }),
-                            ("Engine Oil Temperature", self.live_oil_temp, 150.0_f32, "°C", COLOR_SUCCESS),
-                            ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", if self.live_batt_volt < 12.0 { COLOR_WARNING } else { COLOR_SUCCESS }),
-                            ("Throttle Angle / Potentiometer", self.live_throttle, 100.0_f32, "%", COLOR_WARNING),
-                            ("Road Speed", self.live_speed, 260.0_f32, "km/h", COLOR_ACCENT),
-                            ("Intake Air Temperature (IAT)", self.live_iat, 80.0_f32, "°C", COLOR_TEXT_SECONDARY),
-                        ];
+                        let is_chassis = {
+                            let s = self.live_target_sgbd.to_lowercase();
+                            s.starts_with("dsc") || s.starts_with("asc") || s.starts_with("abs") || s.contains("mk20") || s.contains("mk60")
+                        };
 
-                        for (title, val, max_v, unit, col) in gauges {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(title).strong().size(13.5).color(Color32::WHITE));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(format!("{val:.1} {unit}"))
-                                                .monospace()
-                                                .strong()
-                                                .size(17.0)
-                                                .color(col),
-                                        );
-                                    },
+                        if is_chassis {
+                            // Dedicated 4-Wheel Speed & Dynamic Chassis Dashboard
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(18, 26, 38))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 75, 115)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(16, 12))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("🏎️ 4-Wheel Individual Speed Telemetry (INPA Status Geschw)").strong().size(14.0).color(Color32::WHITE));
+                                        let max_spd = self.live_wheel_fl.max(self.live_wheel_fr).max(self.live_wheel_rl).max(self.live_wheel_rr);
+                                        let min_spd = self.live_wheel_fl.min(self.live_wheel_fr).min(self.live_wheel_rl).min(self.live_wheel_rr);
+                                        if (max_spd - min_spd) > 4.0 && min_spd > 3.0 {
+                                            status_badge(ui, &format!("⚠️ SPEED DELTA {:.1} km/h", max_spd - min_spd), COLOR_WARNING);
+                                        } else {
+                                            status_badge(ui, "✓ 4-WHEEL SENSORS SYNCHRONIZED", COLOR_SUCCESS);
+                                        }
+                                    });
+                                    ui.add_space(8.0);
+
+                                    // Front Axle: Left & Right
+                                    ui.columns(2, |cols| {
+                                        cols[0].vertical(|ui| {
+                                            ui.label(RichText::new("FRONT LEFT (VL)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_fl)).strong().size(22.0).color(COLOR_ACCENT));
+                                            ui.add(ProgressBar::new((self.live_wheel_fl / 250.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT).desired_height(10.0));
+                                        });
+                                        cols[1].vertical(|ui| {
+                                            ui.label(RichText::new("FRONT RIGHT (VR)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_fr)).strong().size(22.0).color(COLOR_ACCENT));
+                                            ui.add(ProgressBar::new((self.live_wheel_fr / 250.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT).desired_height(10.0));
+                                        });
+                                    });
+
+                                    ui.add_space(10.0);
+
+                                    // Rear Axle: Left & Right
+                                    ui.columns(2, |cols| {
+                                        cols[0].vertical(|ui| {
+                                            ui.label(RichText::new("REAR LEFT (HL)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_rl)).strong().size(22.0).color(COLOR_SUCCESS));
+                                            ui.add(ProgressBar::new((self.live_wheel_rl / 250.0).clamp(0.0, 1.0)).fill(COLOR_SUCCESS).desired_height(10.0));
+                                        });
+                                        cols[1].vertical(|ui| {
+                                            ui.label(RichText::new("REAR RIGHT (HR)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_rr)).strong().size(22.0).color(COLOR_SUCCESS));
+                                            ui.add(ProgressBar::new((self.live_wheel_rr / 250.0).clamp(0.0, 1.0)).fill(COLOR_SUCCESS).desired_height(10.0));
+                                        });
+                                    });
+
+                                    ui.add_space(12.0);
+                                    ui.separator();
+                                    ui.add_space(8.0);
+
+                                    // Hydraulic Pressure & Inertial Sensors
+                                    ui.columns(3, |cols| {
+                                        cols[0].vertical(|ui| {
+                                            ui.label(RichText::new("Brake Master Pressure").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1} bar", self.live_brake_press)).strong().size(18.0).color(if self.live_brake_press > 5.0 { COLOR_DANGER } else { Color32::WHITE }));
+                                            ui.add(ProgressBar::new((self.live_brake_press / 150.0).clamp(0.0, 1.0)).fill(COLOR_DANGER).desired_height(8.0));
+                                        });
+                                        cols[1].vertical(|ui| {
+                                            ui.label(RichText::new("Lateral Acceleration").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.2} m/s²", self.live_lat_accel)).strong().size(18.0).color(COLOR_ACCENT_HOVER));
+                                            ui.add(ProgressBar::new(((self.live_lat_accel.abs()) / 15.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT_HOVER).desired_height(8.0));
+                                        });
+                                        cols[2].vertical(|ui| {
+                                            ui.label(RichText::new("Steering Angle (LWS)").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
+                                            ui.label(RichText::new(format!("{:.1}°", self.live_steer_angle)).strong().size(18.0).color(Color32::WHITE));
+                                            ui.add(ProgressBar::new((self.live_steer_angle.abs() / 450.0).clamp(0.0, 1.0)).fill(Color32::WHITE).desired_height(8.0));
+                                        });
+                                    });
+
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Brake Light Switch (BLS):").size(12.0).color(COLOR_TEXT_SECONDARY));
+                                        if self.live_brake_switch {
+                                            status_badge(ui, "● PRESSED / BRAKING", COLOR_DANGER);
+                                        } else {
+                                            status_badge(ui, "○ OFF / RELEASED", COLOR_TEXT_MUTED);
+                                        }
+
+                                        ui.add_space(16.0);
+                                        ui.label(RichText::new("ASC Switch:").size(12.0).color(COLOR_TEXT_SECONDARY));
+                                        if self.live_asc_button {
+                                            status_badge(ui, "● BUTTON PRESSED", COLOR_WARNING);
+                                        } else {
+                                            status_badge(ui, "○ NORMAL / ACTIVE", COLOR_SUCCESS);
+                                        }
+
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new(format!("Terminal 30: {:.1} V", self.live_batt_volt)).strong().color(COLOR_SUCCESS).size(12.5));
+                                        });
+                                    });
+                                });
+                        } else {
+                            let gauges = [
+                                ("Engine Speed (RPM)", self.live_rpm, 7000.0_f32, "1/min", COLOR_ACCENT),
+                                ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", if self.live_coolant > 105.0 { COLOR_DANGER } else if self.live_coolant > 75.0 { COLOR_SUCCESS } else { COLOR_ACCENT_HOVER }),
+                                ("Engine Oil Temperature", self.live_oil_temp, 150.0_f32, "°C", COLOR_SUCCESS),
+                                ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", if self.live_batt_volt < 12.0 { COLOR_WARNING } else { COLOR_SUCCESS }),
+                                ("Throttle Angle / Potentiometer", self.live_throttle, 100.0_f32, "%", COLOR_WARNING),
+                                ("Road Speed", self.live_speed, 260.0_f32, "km/h", COLOR_ACCENT),
+                                ("Intake Air Temperature (IAT)", self.live_iat, 80.0_f32, "°C", COLOR_TEXT_SECONDARY),
+                            ];
+
+                            for (title, val, max_v, unit, col) in gauges {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(title).strong().size(13.5).color(Color32::WHITE));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{val:.1} {unit}"))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(17.0)
+                                                    .color(col),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add(
+                                    ProgressBar::new((val / max_v).clamp(0.0, 1.0))
+                                        .fill(col)
+                                        .desired_height(16.0),
                                 );
-                            });
-                            ui.add(
-                                ProgressBar::new((val / max_v).clamp(0.0, 1.0))
-                                    .fill(col)
-                                    .desired_height(16.0),
-                            );
-                            ui.add_space(6.0);
+                                ui.add_space(6.0);
+                            }
                         }
 
                         // Recent raw telemetry values card

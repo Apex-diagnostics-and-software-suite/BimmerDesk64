@@ -352,8 +352,10 @@ fn preload_with_altered_search_path(dll_path: &str) {
 
 /// Translates common German EDIABAS result keys into clear English descriptions.
 pub fn translate_ediabas_key(key: &str) -> String {
-    match key.to_uppercase().as_str() {
+    let up = key.to_uppercase();
+    match up.as_str() {
         "JOB_STATUS" | "OBJECT" | "SAETZE" => "EDIABAS Execution / Set Metadata".into(),
+        "JOBNAME" => "EDIABAS Job Name".into(),
         "VARIANTE" => "Active SGBD ECU Variant Name".into(),
         "ID_BMW_NR" | "TEILENUMMER" => "BMW Hardware Spare Part Number".into(),
         "ID_HW_NR" | "HW_VERSION" => "Hardware Revision Index".into(),
@@ -370,22 +372,54 @@ pub fn translate_ediabas_key(key: &str) -> String {
         "AIF_DATUM" | "PROGRAMMING_DATE" => "Last Flash Programming Date".into(),
         "AIF_SW_NR" => "Programmed Software Version".into(),
         "AIF_ANZ_FREI" => "Remaining Flash Counter Slots".into(),
-        "F_ANZ" | "FEHLER_ANZAHL" | "ERROR_COUNT" => "Stored Fault Code (DTC) Count".into(),
-        "F_ORT_NR" => "Fault Code Hex Identifier (DTC)".into(),
+        "F_ANZ" | "FEHLER_ANZAHL" | "ERROR_COUNT" | "F_ART_ANZ" => "Stored Fault Code (DTC) Count".into(),
+        "F_ORT_NR" => "Fault Code Hex/Dec Identifier (DTC)".into(),
         "F_ORT_TEXT" => "Fault Location & Component Description".into(),
-        "F_SYMPTOM_TEXT" => "Fault Symptom & Failure Mode".into(),
+        "F_ART_TEXT" | "F_SYMPTOM_TEXT" => "Fault Symptom & Failure Mode".into(),
+        "F_HFK" | "F_HAEUFIGKEIT" => "Fault Occurrence Frequency Counter".into(),
+        "F_STATUS" | "F_VORHANDEN" => "Current Fault Active/Passive State".into(),
         "F_READY_TEXT" => "OBD Readiness Status".into(),
         "F_WARN_TEXT" => "Check Control / MIL Warning Indicator".into(),
         "F_UW_KM" => "Environmental Snapshot Mileage (km)".into(),
+        // Wheel Speeds (DSC / ASC / ABS)
+        "STAT_RAD_GESCHW_VL_WERT" | "RAD_GESCHWINDIGKEIT_VL" => "Front-Left (FL) Wheel Speed".into(),
+        "STAT_RAD_GESCHW_VR_WERT" | "RAD_GESCHWINDIGKEIT_VR" => "Front-Right (FR) Wheel Speed".into(),
+        "STAT_RAD_GESCHW_HL_WERT" | "RAD_GESCHWINDIGKEIT_HL" => "Rear-Left (RL) Wheel Speed".into(),
+        "STAT_RAD_GESCHW_HR_WERT" | "RAD_GESCHWINDIGKEIT_HR" => "Rear-Right (RR) Wheel Speed".into(),
+        "STAT_GESCHWINDIGKEIT_WERT" | "STAT_GESCHWINDIGKEIT" | "GESCHWINDIGKEIT" => "Vehicle Speed".into(),
+        // DSC Hydraulic & Inertial Sensors
+        "STAT_DRUCK_WERT" | "STAT_BREMSDRUCK_WERT" => "Brake Master Cylinder Pressure".into(),
+        "STAT_VORLADEDRUCK_WERT" => "Pre-Charge Pump Hydraulic Pressure".into(),
+        "STAT_QUERBESCHLEUNIGUNG_WERT" => "Chassis Lateral Acceleration (G-force)".into(),
+        "STAT_LAENGSBESCHLEUNIGUNG_WERT" => "Chassis Longitudinal Acceleration".into(),
+        "STAT_GIERRATE_WERT" => "Vehicle Yaw Rate Sensor".into(),
+        "STAT_LENKWINKEL_WERT" => "Steering Angle Sensor (LWS)".into(),
+        // DSC / ASC Switches & Actuators
+        "STAT_PASSIVTASTER_EIN" => "ASC / DSC Console Switch (Button)".into(),
+        "STAT_BREMSLICHT_SCHALTER_EIN" => "Brake Light Switch (BLS)".into(),
+        "STAT_HANDBREMSE_EIN" => "Parking / Handbrake Switch".into(),
+        "STAT_VENTILRELAIS_EIN" => "ABS Hydraulic Valve Relay State".into(),
+        "STAT_PUMPE_EIN" => "ABS Return / Pre-Charge Pump State".into(),
+        "STAT_DROSSELKLAPPE_ASC_WERT" => "ASC Secondary Throttle Position".into(),
+        // Engine Live Telemetry (MS41, MS42, MS43, ME7.2, etc.)
         "STAT_MOTORDREHZAHL_WERT" | "MOTORDREHZAHL" | "NMOT" | "ENGINE_SPEED" => {
             "Live Engine Crankshaft Speed (RPM)".into()
         }
-        "STAT_KUEHLMITTELTEMPERATUR_WERT" | "KUEHLMITTELTEMPERATUR" | "TMOT" | "COOLANT_TEMP" => {
+        "STAT_MOTORTEMPERATUR_WERT" | "STAT_KUEHLMITTELTEMPERATUR_WERT" | "KUEHLMITTELTEMPERATUR" | "TMOT" | "COOLANT_TEMP" => {
             "Engine Coolant Temperature (°C)".into()
         }
         "STAT_OELTEMPERATUR_WERT" | "OELTEMPERATUR" | "OIL_TEMP" => {
             "Engine Oil Temperature (°C)".into()
         }
+        "STAT_AN_LUFTTEMPERATUR_WERT" | "ANSAUGLUFTTEMPERATUR" | "IAT" | "TANS" => {
+            "Intake Air Temperature (IAT) (°C)".into()
+        }
+        "STAT_LUFTMASSE_WERT" | "LUFTMASSE" | "LMM" | "MAF" => {
+            "Mass Air Flow (MAF / HFM) (kg/h)".into()
+        }
+        "STAT_DKP_VOLT_WERT" | "STAT_DKP_VOLT" => "Throttle Potentiometer Voltage (V)".into(),
+        "STAT_DKP_WINKEL_WERT" | "DK_WINKEL" | "DROSSELKLAPPE" => "Throttle Valve Angle (° / %)".into(),
+        "STAT_ZUENDWINKEL_WERT" | "ZUENDWINKEL" => "Ignition Timing Advance (°KW)".into(),
         "STAT_UBATT_WERT" | "UBATT" | "BATTERY_VOLTAGE" => "Terminal 30 Battery Supply Voltage (V)".into(),
         "STAT_KL15_EIN" | "KL_15" | "TERMINAL_15" => "Terminal 15 Ignition Wake State".into(),
         "STAT_KL30_EIN" | "KL_30" | "TERMINAL_30" => "Terminal 30 Continuous Power State".into(),
@@ -395,19 +429,44 @@ pub fn translate_ediabas_key(key: &str) -> String {
         "STAT_HV_ISOLATION_WERT" => "High-Voltage Isolation Resistance (kOhm)".into(),
         "FA_STRING" | "FA_STREAM" => "Vehicle Order (Fahrzeugauftrag / FA) String".into(),
         "CODIERDATEN_BLOCK" | "NETTODATEN" => "Raw ECU Coding Nettodaten Block".into(),
-        _ => "BMW EDIABAS Result Parameter".into(),
+        _ => {
+            if up.starts_with("F_ART") && up.ends_with("_TEXT") {
+                format!("Fault Type / Failure Mode ({})", &key[5..key.len() - 5])
+            } else if up.starts_with("F_UW") && up.ends_with("_TEXT") {
+                let idx = &key[4..key.len() - 5];
+                format!("Snapshot Freeze Condition #{idx} Label")
+            } else if up.starts_with("F_UW") && up.ends_with("_WERT") {
+                let idx = &key[4..key.len() - 5];
+                format!("Snapshot Freeze Condition #{idx} Value")
+            } else if up.starts_with("STAT_") {
+                let raw_clean = key.strip_prefix("STAT_").unwrap_or(key).strip_suffix("_WERT").unwrap_or(key);
+                raw_clean.replace('_', " ")
+            } else {
+                key.replace('_', " ")
+            }
+        }
     }
 }
 
 fn infer_unit_from_name(name: &str, val: &str) -> String {
     let up = name.to_uppercase();
-    if up.contains("TEMP") {
+    if up.contains("RAD_GESCHW") || up.contains("GESCHWINDIGKEIT") || up.contains("KMH") || up.contains("KM/H") {
+        "km/h".into()
+    } else if up.contains("DRUCK") || up.contains("BAR") {
+        "bar".into()
+    } else if up.contains("TEMP") {
         "°C".into()
     } else if up.contains("UBATT") || up.contains("SPANNUNG") || up.contains("VOLT") {
         "V".into()
-    } else if up.contains("DREHZAHL") || up.contains("NMOT") || up.contains("SPEED") {
+    } else if up.contains("DREHZAHL") || up.contains("NMOT") {
         "1/min".into()
-    } else if up.contains("SOC") || up.contains("PROZENT") {
+    } else if up.contains("WINKEL") {
+        "°".into()
+    } else if up.contains("QUERBESCHLEUNIGUNG") || up.contains("LAENGSBESCHLEUNIGUNG") {
+        "m/s²".into()
+    } else if up.contains("LUFTMASSE") || up.contains("LMM") {
+        "kg/h".into()
+    } else if up.contains("SOC") || up.contains("PROZENT") || up.contains("TASTRATE") || up.contains("PWM") {
         "%".into()
     } else if up.contains("KM") {
         "km".into()
