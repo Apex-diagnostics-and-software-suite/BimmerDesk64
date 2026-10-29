@@ -1449,7 +1449,7 @@ impl ApexEdiabasStudioApp {
 
                             if is_dtc_job {
                                 let fault_count = resp.fields.iter()
-                                    .find(|f| f.name == "F_ANZ" || f.name == "FEHLER_ANZAHL" || f.name == "F_ART_ANZ")
+                                    .find(|f| f.name == "F_ANZ" || f.name == "F_ANZ_NR" || f.name == "FEHLER_ANZAHL" || f.name == "ANZ_FEHLER")
                                     .and_then(|f| f.value.trim().parse::<u32>().ok())
                                     .unwrap_or_else(|| {
                                         resp.fields.iter().filter(|f| f.name == "F_ORT_NR" || f.name.starts_with("F_ORT")).count() as u32
