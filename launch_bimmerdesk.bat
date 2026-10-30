@@ -10,3 +10,4 @@ if exist "%~dp0target\release\BimmerDesk.exe" (
     echo Building BimmerDesk release binary...
     cargo run --release
 )
+

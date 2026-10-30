@@ -459,6 +459,38 @@ pub fn translate_ediabas_key(key: &str) -> String {
     }
 }
 
+/// Normalizes raw EDIABAS return strings, converting scientific notation (e.g. 1.678000E+003 -> 1678, 1.373600E+001 -> 13.74)
+/// and removing unnecessary floating-point trailing digits for clean UI display.
+pub fn clean_ediabas_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return "-".to_string();
+    }
+    // Check for scientific notation strings like 1.678000E+003 or 6.825000E-001
+    if (trimmed.contains('E') || trimmed.contains('e')) && (trimmed.contains('+') || trimmed.contains('-')) {
+        if let Ok(num) = trimmed.parse::<f64>() {
+            if num.fract().abs() < 1e-4 {
+                return format!("{:.0}", num);
+            } else if num.abs() < 1.0 {
+                return format!("{:.3}", num);
+            } else {
+                return format!("{:.2}", num);
+            }
+        }
+    }
+    // Normalize long float strings with redundant trailing decimals (e.g. 88.650000 -> 88.65)
+    if trimmed.contains('.') && trimmed.len() > 6 {
+        if let Ok(num) = trimmed.parse::<f64>() {
+            if num.fract().abs() < 1e-4 {
+                return format!("{:.0}", num);
+            } else {
+                return format!("{:.2}", num);
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 fn infer_unit_from_name(name: &str, val: &str) -> String {
     let up = name.to_uppercase();
     if up.contains("RAD_GESCHW") || up.contains("GESCHWINDIGKEIT") || up.contains("KMH") || up.contains("KM/H") {
@@ -723,6 +755,8 @@ pub fn execute_api64_job(sgbd: &str, job: &str, args: &str, force_simulation: bo
                                     }
                                     if val.trim().is_empty() {
                                         val = "-".into();
+                                    } else {
+                                        val = clean_ediabas_value(&val);
                                     }
 
                                     let unit = infer_unit_from_name(&rname, &val);
