@@ -2,3 +2,7 @@
 *.pdb
 *.log
 *.trc
+*.exe
+*.zip
+.vscode/
+.idea/
