@@ -31,6 +31,19 @@ pub struct IpoSoftkey {
     pub default_job: String,
 }
 
+impl IpoSoftkey {
+    pub fn title_for_lang(&self, lang: InpaLanguage) -> String {
+        if lang == InpaLanguage::German {
+            format!("{}: {}", self.key_label, self.title_de)
+        } else if lang == InpaLanguage::English {
+            self.title_en.clone()
+        } else {
+            let tr = translate_inpa_term(&self.title_de, lang);
+            format!("{}: {}", self.key_label, tr)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisassembledIpo {
     pub file_path: String,
@@ -42,58 +55,458 @@ pub struct DisassembledIpo {
     pub screen_labels: Vec<(String, String)>,
 }
 
-/// Translates German INPA script terms, softkeys, and gauge titles into clear English.
-pub fn translate_inpa_german(text: &str) -> String {
-    let mut out = text.to_string();
-    let replacements = [
-        ("Fehlerspeicher lesen", "Read Fault Memory (FS_LESEN)"),
-        ("Fehlerspeicher löschen", "Clear Fault Memory (FS_LOESCHEN)"),
-        ("Fehlerspeicher loeschen", "Clear Fault Memory (FS_LOESCHEN)"),
-        ("Fehlerspeicher drucken", "Export / Print Fault Memory"),
-        ("Fehlerspeicher", "Fault Memory (DTC)"),
-        ("Infospeicher lesen", "Read Info Memory (IS_LESEN)"),
-        ("Infospeicher", "Information Memory"),
-        ("Identifikation", "ECU Identification (IDENT)"),
-        ("Anwenderinfofeld", "User Information Field (AIF / UIF)"),
-        ("Status lesen", "Read Live Status Telemetry"),
-        ("Status Analogwerte", "Analog Sensor Gauges"),
-        ("Status Digitalwerte", "Digital Switch & Terminal States"),
-        ("Steuern", "Actuator Test / Component Activation"),
-        ("Ansteuern", "Actuate Component"),
-        ("Abgleich", "Calibration / Adaptation"),
-        ("Adaptionswerte", "Adaptation Values"),
-        ("Laufunruhe", "Rough Running / Cylinder Smoothness"),
-        ("Motordrehzahl", "Engine Speed (RPM)"),
-        ("Kühlmitteltemperatur", "Coolant Temperature"),
-        ("Kuehlmitteltemperatur", "Coolant Temperature"),
-        ("Öltemperatur", "Engine Oil Temperature"),
-        ("Ansauglufttemperatur", "Intake Air Temperature"),
-        ("Batteriespannung", "Battery Voltage (KL30)"),
-        ("Klemme 15", "Terminal 15 (Ignition)"),
-        ("Klemme 30", "Terminal 30 (Battery+)"),
-        ("Klemme R", "Terminal R (Accessory)"),
-        ("Steuergerät", "Control Unit (ECU)"),
-        ("Steuergeraet", "Control Unit (ECU)"),
-        ("Gesamtfehlerspeicher", "Full Vehicle All-ECU Fault Scan"),
-        ("Baureihe", "Chassis Series"),
-        ("Zurück", "Back"),
-        ("Zurueck", "Back"),
-        ("Beenden", "Exit Script"),
-        ("Auswahl", "Selection"),
-        ("Hochvolt", "High-Voltage (BEV / PHEV)"),
-        ("Fahrwerk", "Chassis & Suspension"),
-        ("Karosserie", "Body Electronics"),
-        ("Kommunikation", "Communication & Infotainment"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InpaLanguage {
+    English,
+    Swedish,
+    German,
+    Spanish,
+    French,
+    Italian,
+    Russian,
+}
+
+impl Default for InpaLanguage {
+    fn default() -> Self {
+        InpaLanguage::English
+    }
+}
+
+impl InpaLanguage {
+    pub const ALL: [InpaLanguage; 7] = [
+        InpaLanguage::English,
+        InpaLanguage::Swedish,
+        InpaLanguage::German,
+        InpaLanguage::Spanish,
+        InpaLanguage::French,
+        InpaLanguage::Italian,
+        InpaLanguage::Russian,
     ];
-    for (de, en) in replacements {
-        if out.eq_ignore_ascii_case(de) {
-            return en.to_string();
-        }
-        if out.contains(de) {
-            out = out.replace(de, en);
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            InpaLanguage::English => "🇬🇧 English",
+            InpaLanguage::Swedish => "🇸🇪 Svenska (Swedish)",
+            InpaLanguage::German => "🇩🇪 Deutsch (Original)",
+            InpaLanguage::Spanish => "🇪🇸 Español (Spanish)",
+            InpaLanguage::French => "🇫🇷 Français (French)",
+            InpaLanguage::Italian => "🇮🇹 Italiano (Italian)",
+            InpaLanguage::Russian => "🇷🇺 Русский (Russian)",
         }
     }
+
+    #[allow(dead_code)]
+    pub fn code(&self) -> &'static str {
+        match self {
+            InpaLanguage::English => "en",
+            InpaLanguage::Swedish => "sv",
+            InpaLanguage::German => "de",
+            InpaLanguage::Spanish => "es",
+            InpaLanguage::French => "fr",
+            InpaLanguage::Italian => "it",
+            InpaLanguage::Russian => "ru",
+        }
+    }
+}
+
+/// Translates German INPA script terms, softkeys, and gauge titles into target language on-the-fly.
+pub fn translate_inpa_term(text: &str, lang: InpaLanguage) -> String {
+    if lang == InpaLanguage::German {
+        return text.to_string();
+    }
+
+    let mut out = text.to_string();
+
+    // Multilingual dictionary table for core BMW INPA terms
+    let table: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+        // (German, English, Swedish, Spanish, French, Italian, Russian)
+        (
+            "Fehlerspeicher lesen",
+            "Read Fault Memory (FS_LESEN)",
+            "Läs felminne (FS_LESEN)",
+            "Leer memoria de averías (FS_LESEN)",
+            "Lire mémoire de défauts (FS_LESEN)",
+            "Leggi memoria guasti (FS_LESEN)",
+            "Считать память ошибок (FS_LESEN)",
+        ),
+        (
+            "Fehlerspeicher löschen",
+            "Clear Fault Memory (FS_LOESCHEN)",
+            "Radera felminne (FS_LOESCHEN)",
+            "Borrar memoria de averías (FS_LOESCHEN)",
+            "Effacer mémoire de défauts (FS_LOESCHEN)",
+            "Cancella memoria guasti (FS_LOESCHEN)",
+            "Очистить память ошибок (FS_LOESCHEN)",
+        ),
+        (
+            "Fehlerspeicher loeschen",
+            "Clear Fault Memory (FS_LOESCHEN)",
+            "Radera felminne (FS_LOESCHEN)",
+            "Borrar memoria de averías (FS_LOESCHEN)",
+            "Effacer mémoire de défauts (FS_LOESCHEN)",
+            "Cancella memoria guasti (FS_LOESCHEN)",
+            "Очистить память ошибок (FS_LOESCHEN)",
+        ),
+        (
+            "Fehlerspeicher drucken",
+            "Export / Print Fault Memory",
+            "Exportera / Skriv ut felminne",
+            "Exportar / Imprimir memoria averías",
+            "Exporter / Imprimer mémoire défauts",
+            "Stampa memoria guasti",
+            "Печать памяти ошибок",
+        ),
+        (
+            "Fehlerspeicher",
+            "Fault Memory (DTC)",
+            "Felminne (DTC)",
+            "Memoria de averías (DTC)",
+            "Mémoire de défauts (DTC)",
+            "Memoria guasti (DTC)",
+            "Память ошибок (DTC)",
+        ),
+        (
+            "Infospeicher lesen",
+            "Read Info Memory (IS_LESEN)",
+            "Läs infominne (IS_LESEN)",
+            "Leer memoria de info (IS_LESEN)",
+            "Lire mémoire d'info (IS_LESEN)",
+            "Leggi memoria info (IS_LESEN)",
+            "Считать инфо-память (IS_LESEN)",
+        ),
+        (
+            "Infospeicher",
+            "Information Memory",
+            "Informationsminne",
+            "Memoria de información",
+            "Mémoire d'information",
+            "Memoria informazioni",
+            "Информационная память",
+        ),
+        (
+            "Identifikation",
+            "ECU Identification (IDENT)",
+            "Styrenhetsidentifiering (IDENT)",
+            "Identificación ECU (IDENT)",
+            "Identification calculateur (IDENT)",
+            "Identificazione centralina (IDENT)",
+            "Идентификация ЭБУ (IDENT)",
+        ),
+        (
+            "Anwenderinfofeld",
+            "User Info Field (AIF / UIF)",
+            "Användarinformationsfält (AIF)",
+            "Campo información usuario (AIF)",
+            "Champ d'info utilisateur (AIF)",
+            "Campo info utente (AIF)",
+            "Инфо-поле пользователя (AIF)",
+        ),
+        (
+            "Status lesen",
+            "Read Live Status Gauges",
+            "Läs realtidsstatus (Mätare)",
+            "Leer estado en vivo (Medidores)",
+            "Lire états en direct (Jauges)",
+            "Leggi stato in tempo reale",
+            "Чтение текущих данных",
+        ),
+        (
+            "Status Analogwerte",
+            "Analog Sensor Gauges",
+            "Analoga sensorvärden",
+            "Valores analógicos de sensores",
+            "Valeurs analogiques capteurs",
+            "Valori analogici sensori",
+            "Аналоговые параметры датчиков",
+        ),
+        (
+            "Status Digitalwerte",
+            "Digital Switch & Terminal States",
+            "Digitala brytar- & klämmtillstånd",
+            "Estados de interruptores digitales",
+            "États numériques et bornes",
+            "Stati interruttori digitali",
+            "Цифровые входы и клеммы",
+        ),
+        (
+            "Steuern",
+            "Component Activations (STEUERN)",
+            "Komponentstyrning (Aktivering)",
+            "Activación de actuadores (STEUERN)",
+            "Pilotage des composants (STEUERN)",
+            "Attivazione componenti (STEUERN)",
+            "Активация исполнителей (STEUERN)",
+        ),
+        (
+            "Ansteuern",
+            "Actuate Component",
+            "Styr / Aktivera komponent",
+            "Activar componente",
+            "Activer composant",
+            "Attiva componente",
+            "Управление компонентом",
+        ),
+        (
+            "Abgleich",
+            "Calibration / Adaptation",
+            "Kalibrering / Justering",
+            "Calibración / Adaptación",
+            "Calibrage / Adaptation",
+            "Calibrazione / Adattamento",
+            "Калибровка / Согласование",
+        ),
+        (
+            "Adaptionswerte",
+            "Adaptation Values",
+            "Adaptionsvärden",
+            "Valores de adaptación",
+            "Valeurs d'adaptation",
+            "Valori di adattamento",
+            "Значения адаптации",
+        ),
+        (
+            "Laufunruhe",
+            "Rough Running / Cylinder Smoothness",
+            "Cylindergång / Gångjämnhet",
+            "Suavidad de cilindros / Marcha irregular",
+            "Régularité de marche / Cylindres",
+            "Uniformità rotazione cilindri",
+            "Плавность хода цилиндров",
+        ),
+        (
+            "Motordrehzahl",
+            "Engine Speed (RPM)",
+            "Motorvarvtal (RPM)",
+            "Régimen del motor (RPM)",
+            "Régime moteur (tr/min)",
+            "Regime motore (Giri/min)",
+            "Обороты двигателя (об/мин)",
+        ),
+        (
+            "Kühlmitteltemperatur",
+            "Coolant Temperature",
+            "Kylvätsketemperatur",
+            "Temperatura del refrigerante",
+            "Température du liquide de refroid.",
+            "Temperatura refrigerante",
+            "Температура охлаждающей жидкости",
+        ),
+        (
+            "Kuehlmitteltemperatur",
+            "Coolant Temperature",
+            "Kylvätsketemperatur",
+            "Temperatura del refrigerante",
+            "Température du liquide de refroid.",
+            "Temperatura refrigerante",
+            "Температура охлаждающей жидкости",
+        ),
+        (
+            "Öltemperatur",
+            "Engine Oil Temperature",
+            "Motoroljetemperatur",
+            "Temperatura del aceite motor",
+            "Température huile moteur",
+            "Temperatura olio motore",
+            "Температура масла в двигателе",
+        ),
+        (
+            "Ansauglufttemperatur",
+            "Intake Air Temperature",
+            "Insugslufttemperatur",
+            "Temperatura aire de admisión",
+            "Température air d'admission",
+            "Temperatura aria aspirata",
+            "Температура впускного воздуха",
+        ),
+        (
+            "Batteriespannung",
+            "Battery Voltage (KL30)",
+            "Batterispänning (KL30)",
+            "Tensión de batería (KL30)",
+            "Tension de batterie (KL30)",
+            "Tensione batteria (KL30)",
+            "Напряжение аккумулятора (KL30)",
+        ),
+        (
+            "Klemme 15",
+            "Terminal 15 (Ignition)",
+            "Klämma 15 (Tändning)",
+            "Borne 15 (Encendido)",
+            "Borne 15 (Contact)",
+            "Morsetto 15 (Accensione)",
+            "Клемма 15 (Зажигание)",
+        ),
+        (
+            "Klemme 30",
+            "Terminal 30 (Battery+)",
+            "Klämma 30 (Batteri+)",
+            "Borne 30 (Batería+)",
+            "Borne 30 (Batterie+)",
+            "Morsetto 30 (Batteria+)",
+            "Клемма 30 (Питание+)",
+        ),
+        (
+            "Klemme R",
+            "Terminal R (Accessory)",
+            "Klämma R (Tillbehör/Radioläge)",
+            "Borne R (Accesorios)",
+            "Borne R (Accessoires)",
+            "Morsetto R (Accessori)",
+            "Клемма R (Радио/Аксессуары)",
+        ),
+        (
+            "Steuergerät",
+            "Control Unit (ECU)",
+            "Styrenhet (ECU)",
+            "Unidad de control (ECU)",
+            "Calculateur (ECU)",
+            "Centralina (ECU)",
+            "Блок управления (ЭБУ)",
+        ),
+        (
+            "Steuergeraet",
+            "Control Unit (ECU)",
+            "Styrenhet (ECU)",
+            "Unidad de control (ECU)",
+            "Calculateur (ECU)",
+            "Centralina (ECU)",
+            "Блок управления (ЭБУ)",
+        ),
+        (
+            "Gesamtfehlerspeicher",
+            "Full Vehicle All-ECU Fault Scan",
+            "Fullständig fordonsskanning (Alla ECU)",
+            "Escaneo completo de averías (Todas las ECU)",
+            "Diagnostic complet (Tous calculateurs)",
+            "Scansione totale guasti veicolo",
+            "Полный опрос неисправностей (Все ЭБУ)",
+        ),
+        (
+            "Baureihe",
+            "Chassis Series",
+            "Chassiserie",
+            "Serie de chasis",
+            "Série châssis",
+            "Serie telaio",
+            "Кузовной ряд / Серия",
+        ),
+        (
+            "Zurück",
+            "Back",
+            "Tillbaka",
+            "Atrás",
+            "Retour",
+            "Indietro",
+            "Назад",
+        ),
+        (
+            "Zurueck",
+            "Back",
+            "Tillbaka",
+            "Atrás",
+            "Retour",
+            "Indietro",
+            "Назад",
+        ),
+        (
+            "Beenden",
+            "Exit Script",
+            "Avsluta skript",
+            "Salir del script",
+            "Quitter le script",
+            "Esci dal programma",
+            "Выйти",
+        ),
+        (
+            "Auswahl",
+            "Selection",
+            "Urval",
+            "Selección",
+            "Sélection",
+            "Selezione",
+            "Выбор",
+        ),
+        (
+            "Hochvolt",
+            "High-Voltage (BEV / PHEV)",
+            "Högspänning (BEV / PHEV)",
+            "Alto voltaje (BEV / PHEV)",
+            "Haute tension (BEV / PHEV)",
+            "Alta tensione (BEV / PHEV)",
+            "Высокое напряжение (BEV / PHEV)",
+        ),
+        (
+            "Fahrwerk",
+            "Chassis & Suspension",
+            "Chassi & Hjulupphängning",
+            "Chasis y suspensión",
+            "Châssis et suspension",
+            "Telaio e sospensioni",
+            "Ходовая часть и подвеска",
+        ),
+        (
+            "Karosserie",
+            "Body Electronics",
+            "Karosselekronik",
+            "Electrónica de carrocería",
+            "Électronique de carrosserie",
+            "Elettronica carrozzeria",
+            "Кузовная электроника",
+        ),
+        (
+            "Kommunikation",
+            "Communication & Infotainment",
+            "Kommunikation & Infotainment",
+            "Comunicación e infoentretenimiento",
+            "Communication et divertissement",
+            "Comunicazione & Infotainment",
+            "Связь и мультимедиа",
+        ),
+        (
+            "Zentralverriegelung",
+            "Central Locking",
+            "Centrallås",
+            "Cierre centralizado",
+            "Condamnation centralisée",
+            "Chiusura centralizzata",
+            "Центральный замок",
+        ),
+        (
+            "Luftfederung",
+            "Air Suspension (EHC)",
+            "Luftfjädring (EHC)",
+            "Suspensión neumática (EHC)",
+            "Suspension pneumatique (EHC)",
+            "Sospensioni pneumatiche (EHC)",
+            "Пневмоподвеска (EHC)",
+        ),
+    ];
+
+    for row in table {
+        let de = row.0;
+        let target = match lang {
+            InpaLanguage::English => row.1,
+            InpaLanguage::Swedish => row.2,
+            InpaLanguage::Spanish => row.3,
+            InpaLanguage::French => row.4,
+            InpaLanguage::Italian => row.5,
+            InpaLanguage::Russian => row.6,
+            InpaLanguage::German => row.0,
+        };
+
+        if out.eq_ignore_ascii_case(de) {
+            return target.to_string();
+        }
+        if out.contains(de) {
+            out = out.replace(de, target);
+        }
+    }
+
     out
+}
+
+pub fn translate_inpa_german(text: &str) -> String {
+    translate_inpa_term(text, InpaLanguage::English)
 }
 
 /// Discovers all INPA64 (`InpaScrAut.INI`), Classic E/F-Series (`C:\EC-APPS\INPA\CFGDAT\*.ENG`), and `SGDAT\*.IPO` scripts.

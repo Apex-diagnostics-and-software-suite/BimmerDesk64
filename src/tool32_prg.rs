@@ -83,6 +83,42 @@ pub fn scan_ediabas_ecu_files() -> Vec<PrgFileSummary> {
         }
     }
 
+    // Secondary ISTA Ecu directory check: merge any modern / missing ECU definition binaries
+    let ista_ecu = format!(r"{}\Ecu", crate::paths_config::BimmerDeskPaths::global().ista_dir);
+    if let Ok(rd) = std::fs::read_dir(&ista_ecu) {
+        for entry in rd.filter_map(|e| e.ok()) {
+            let p = entry.path();
+            let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let is_prg = ext.eq_ignore_ascii_case("prg");
+            let is_grp = ext.eq_ignore_ascii_case("grp");
+            if !is_prg && !is_grp {
+                continue;
+            }
+            let stem_upper = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("UNKNOWN")
+                .to_uppercase();
+            if !list.iter().any(|item| item.stem_upper == stem_upper) {
+                let file_name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("UNKNOWN.PRG")
+                    .to_string();
+                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                list.push(PrgFileSummary {
+                    file_name,
+                    stem_upper,
+                    full_path: p.to_string_lossy().into_owned(),
+                    is_group: is_grp,
+                    size_bytes,
+                });
+            }
+        }
+    }
+
     list.sort_by(|a, b| a.stem_upper.cmp(&b.stem_upper));
 
     if list.is_empty() {
@@ -242,21 +278,36 @@ pub fn disassemble_prg_binary(summary: &PrgFileSummary) -> DisassembledPrg {
     }
 }
 
-/// Scans `C:\EDIABAS\ECUFunctions\*.xml` and extracts official 18-language result translations.
+/// Scans ISTA and EDIABAS `EcuFunctions\*.xml` and extracts official 18-language result translations.
+/// Gracefully falls back to mock sample if neither ISTA nor EDIABAS XML definitions are installed.
 pub fn load_ecu_functions_xml_sample(max_files: usize) -> Vec<EcuFunctionXmlEntry> {
     let mut entries = Vec::new();
-    let dir = Path::new(r"C:\EDIABAS\ECUFunctions");
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-        paths.sort();
-        for p in paths.into_iter().take(max_files) {
-            if let Ok(xml) = std::fs::read_to_string(&p) {
-                let fname = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("ECUFunctions.xml")
-                    .to_string();
-                parse_ecu_functions_xml(&fname, &xml, &mut entries);
+    let candidates = [
+        r"C:\Program Files\BMW\ISPI\TRIC\ISTA\EcuFunctions",
+        r"C:\Program Files (x86)\BMW\ISPI\TRIC\ISTA\EcuFunctions",
+        r"C:\Rheingold\EcuFunctions",
+        r"D:\Rheingold\EcuFunctions",
+        r"C:\EC-APPS\Rheingold\EcuFunctions",
+        r"C:\EDIABAS\ECUFunctions",
+    ];
+
+    for dir_str in &candidates {
+        let dir = Path::new(dir_str);
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths.into_iter().take(max_files) {
+                if let Ok(xml) = std::fs::read_to_string(&p) {
+                    let fname = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("ECUFunctions.xml")
+                        .to_string();
+                    parse_ecu_functions_xml(&fname, &xml, &mut entries);
+                }
+            }
+            if !entries.is_empty() {
+                break;
             }
         }
     }

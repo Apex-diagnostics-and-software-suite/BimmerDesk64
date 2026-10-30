@@ -115,6 +115,20 @@ pub fn discover_factory_tools() -> Vec<FactoryToolSpec> {
             "Generates Next Big Thing (NBT / EVO) navigation activation codes.",
         ),
         (
+            "istagui",
+            "ISTA-D Diagnostics (Rheingold ISTAGUI.exe)",
+            vec![
+                r"C:\Program Files\BMW\ISPI\TRIC\ISTA\TesterGUI\bin\Release\ISTAGUI.exe",
+                r"C:\Program Files (x86)\BMW\ISPI\TRIC\ISTA\TesterGUI\bin\Release\ISTAGUI.exe",
+                r"C:\Rheingold\TesterGUI\bin\Release\ISTAGUI.exe",
+                r"D:\Rheingold\TesterGUI\bin\Release\ISTAGUI.exe",
+                r"C:\EC-APPS\Rheingold\TesterGUI\bin\Release\ISTAGUI.exe",
+                r"C:\EC-APPS\ISTA\TesterGUI\bin\Release\ISTAGUI.exe",
+            ],
+            "Diagnostics",
+            "Official BMW ISTA-D Rheingold diagnostic GUI with guided troubleshooting procedures.",
+        ),
+        (
             "bestver",
             "BEST/2 Version Inspector (bestver.exe)",
             vec![r"C:\EDIABAS\BIN\bestver.exe"],
@@ -324,6 +338,31 @@ pub fn launch_factory_gui_tool(
     if !Path::new(binary_path).exists() {
         return Err(format!("Binary not found at '{binary_path}'"));
     }
+
+    let lower = binary_path.to_ascii_lowercase();
+    let window_kw = if lower.contains("inpaload") {
+        Some("INPA")
+    } else if lower.contains("ncsexper") {
+        Some("NCS")
+    } else if lower.contains("winkfp") {
+        Some("WinKFP")
+    } else if lower.contains("tool32") {
+        Some("Tool32")
+    } else if lower.contains("istagui") {
+        Some("ISTA")
+    } else if lower.contains("bestvw32") {
+        Some("BEST/2")
+    } else {
+        None
+    };
+
+    if let Some(kw) = window_kw {
+        #[cfg(windows)]
+        if crate::focus_window_by_title(kw) {
+            return Ok(format!("Switched to existing '{kw}' window."));
+        }
+    }
+
     let mut cmd = Command::new(binary_path);
     if let Some(arg) = optional_arg {
         if !arg.trim().is_empty() {

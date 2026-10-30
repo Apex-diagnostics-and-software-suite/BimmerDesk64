@@ -181,6 +181,7 @@ pub fn inspect_api64_environment() -> Api64HealthReport {
 }
 
 /// Sets the remote host and port under [TCP] in EDIABAS.INI
+#[allow(dead_code)]
 pub fn set_ediabas_remote_host(new_host: &str, new_port: u16) -> Result<String, String> {
     let ini_candidates = [
         r"C:\EDIABAS\BIN\EDIABAS.INI",
@@ -247,6 +248,7 @@ pub fn set_ediabas_remote_host(new_host: &str, new_port: u16) -> Result<String, 
 }
 
 /// Tests if TCP connection can be made to the remote ICOM (e.g. 192.168.68.41:6801)
+#[allow(dead_code)]
 pub fn ping_icom_tcp(host: &str, port: u16, timeout_ms: u64) -> Result<u64, String> {
     use std::net::{TcpStream, ToSocketAddrs};
     let addr_str = format!("{host}:{port}");

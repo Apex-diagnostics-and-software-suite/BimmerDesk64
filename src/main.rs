@@ -26,7 +26,7 @@ use factory_tools::{
 };
 use ipo_engine::{
     disassemble_ipo_file, discover_inpa_scripts, load_ips_source_preview, DisassembledIpo,
-    InpaScrAutEntry,
+    InpaLanguage, InpaScrAutEntry,
 };
 use ncs_cabd::{
     decode_zcs_string, get_chassis_modules, load_module_parameters_for_ecu, save_fsw_psw_man,
@@ -85,7 +85,58 @@ enum Tool32SubTab {
     Api64Health,
 }
 
+#[cfg(windows)]
+pub fn focus_window_by_title(keyword: &str) -> bool {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    static FOUND_HWND: AtomicIsize = AtomicIsize::new(0);
+    FOUND_HWND.store(0, Ordering::SeqCst);
+
+    extern "system" {
+        fn EnumWindows(lpEnumFunc: unsafe extern "system" fn(isize, isize) -> i32, lParam: isize) -> i32;
+        fn GetWindowTextW(hWnd: isize, lpString: *mut u16, nMaxCount: i32) -> i32;
+        fn IsWindowVisible(hWnd: isize) -> i32;
+        fn ShowWindow(hWnd: isize, nCmdShow: i32) -> i32;
+        fn SetForegroundWindow(hWnd: isize) -> i32;
+        fn IsIconic(hWnd: isize) -> i32;
+    }
+
+    unsafe extern "system" fn enum_callback(hwnd: isize, lparam: isize) -> i32 {
+        if IsWindowVisible(hwnd) != 0 {
+            let mut buf = [0u16; 512];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), 512);
+            if len > 0 {
+                let text = String::from_utf16_lossy(&buf[..len as usize]);
+                let target = &*(lparam as *const String);
+                if text.to_lowercase().contains(&target.to_lowercase()) {
+                    FOUND_HWND.store(hwnd, Ordering::SeqCst);
+                    return 0;
+                }
+            }
+        }
+        1
+    }
+
+    let kw = keyword.to_string();
+    unsafe {
+        EnumWindows(enum_callback, &kw as *const _ as isize);
+        let hwnd = FOUND_HWND.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, 9 /* SW_RESTORE */);
+            }
+            SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
 fn launch_apex_link() {
+    #[cfg(windows)]
+    if focus_window_by_title("Apex Link") {
+        return;
+    }
+
     let candidate_paths = [
         r"C:\Users\Diagnos\Documents\GitHub\BMWApexSuite\rust\target\release\apex-link.exe",
         r"C:\Users\Diagnos\Documents\GitHub\BMWApexSuite\rust\target\debug\apex-link.exe",
@@ -112,6 +163,8 @@ struct ApexEdiabasStudioApp {
     live_gauges_polling: bool,
     live_gauges_last_poll: Instant,
     live_target_sgbd: String,
+    live_status_job: String,
+    live_poll_interval_ms: u64,
     live_poll_cycle: usize,
     live_rpm: f32,
     live_coolant: f32,
@@ -137,8 +190,6 @@ struct ApexEdiabasStudioApp {
     results_filter_text: String,
 
     // ICOM Network Configuration
-    icom_ip_input: String,
-    icom_port_input: String,
     icom_ping_status: Option<Result<u64, String>>,
 
     // api64.dll health & execution history
@@ -153,6 +204,7 @@ struct ApexEdiabasStudioApp {
     inpa_category_filter: String,
     selected_inpa_idx: usize,
     disassembled_ipo: Option<DisassembledIpo>,
+    inpa_language: InpaLanguage,
     inpa_custom_args: String,
     ips_source_path: String,
     ips_source_code: String,
@@ -226,15 +278,17 @@ impl ApexEdiabasStudioApp {
         let default_fa = "E90_#0311&LCSW%0475*VB71$205$249$2MF$302$322$337$403$423$431$459$481$494$502$508$521$522$524$534$544$563$609$644$688$704$710$715$760$775-B090+K302".to_string();
         let decoded_fa = ncs_workspace.decode_fa_string(&default_fa);
 
-        let ncs_zcs_gm = "DT610000".to_string();
-        let ncs_zcs_sa = "2000000000000000".to_string();
-        let ncs_zcs_vn = "0000000000".to_string();
-        let ncs_zcs_vin = "WBA... [E39 530i]".to_string();
+        let ncs_zcs_gm = "57610000".to_string();
+        let ncs_zcs_sa = "00010E100F8014C4".to_string();
+        let ncs_zcs_vn = "000003E7C5".to_string();
+        let ncs_zcs_vin = "BX30514 [E39 528iA Touring M52B28]".to_string();
         let decoded_zcs = decode_zcs_string(&ncs_zcs_gm, &ncs_zcs_sa, &ncs_zcs_vn);
 
         let winkfp_workspace = WinKfpWorkspace::load();
         let default_zb = "4851216".to_string();
         let zb_chain_result = winkfp_workspace.resolve_comfort_zb_chain(&default_zb, 0);
+        let live_status_job = "STATUS_LESEN".to_string();
+        let live_poll_interval_ms = 300_u64;
         let selected_family_dat_records = winkfp_workspace
             .families
             .first()
@@ -296,6 +350,8 @@ impl ApexEdiabasStudioApp {
             live_gauges_polling: false,
             live_gauges_last_poll: Instant::now(),
             live_target_sgbd: "ms410ds3".into(),
+            live_status_job,
+            live_poll_interval_ms,
             live_poll_cycle: 0,
             live_rpm: 0.0,
             live_coolant: 0.0,
@@ -315,8 +371,6 @@ impl ApexEdiabasStudioApp {
             live_brake_switch: false,
             results_drawer_height: 360.0,
             results_filter_text: String::new(),
-            icom_ip_input: api64_health.remote_host.clone(),
-            icom_port_input: api64_health.remote_port.to_string(),
             icom_ping_status: None,
             api64_health,
             last_response: Some(initial_resp.clone()),
@@ -327,6 +381,7 @@ impl ApexEdiabasStudioApp {
             inpa_category_filter: "ALL".into(),
             selected_inpa_idx: 0,
             disassembled_ipo,
+            inpa_language: InpaLanguage::English,
             inpa_custom_args: String::new(),
             ips_source_path,
             ips_source_code,
@@ -404,7 +459,8 @@ impl ApexEdiabasStudioApp {
             if !self.live_gauges_polling {
                 return;
             }
-            if self.live_gauges_last_poll.elapsed() < Duration::from_millis(150) {
+            let poll_ms = self.live_poll_interval_ms.max(100);
+            if self.live_gauges_last_poll.elapsed() < Duration::from_millis(poll_ms) {
                 return;
             }
         }
@@ -491,11 +547,16 @@ impl ApexEdiabasStudioApp {
             ],
         };
 
-        // Round-robin execution of candidate jobs: 1 job per 150ms ensures smooth 60 FPS UI without blocking
-        let job = candidate_jobs[self.live_poll_cycle % candidate_jobs.len()];
+        let custom_job = self.live_status_job.trim();
+        let job = if !custom_job.is_empty() {
+            custom_job
+        } else {
+            candidate_jobs[self.live_poll_cycle % candidate_jobs.len()]
+        };
         self.live_poll_cycle = self.live_poll_cycle.wrapping_add(1);
 
         let resp = execute_api64_job(&sgbd_clean, job, "", self.force_simulation);
+        self.last_response = Some(resp.clone());
 
         let parse_num = |val: &str| -> Option<f32> {
             let clean = val.trim().replace(',', ".");
@@ -1157,793 +1218,701 @@ impl ApexEdiabasStudioApp {
         });
     }
 
-    /// Tab 1: Clean, Uncluttered INPA Diagnostics with Friendly Category Pills & Focused Sub-Tabs
+    /// Tab 1: Professional Master-Detail INPA Diagnostics with Compact Module Explorer & Dominant Live Telemetry
     fn render_inpa_ipo_tab(&mut self, ui: &mut egui::Ui) {
-        // Top Category Bar
+        // Top Compact Category Filter Bar
         fluent_card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("🩺 System Category:")
-                        .size(13.0)
+                        .size(12.5)
                         .strong()
                         .color(Color32::WHITE),
                 );
                 for (code, friendly) in [
-                    ("ALL", "📋 All Systems"),
+                    ("ALL", "📋 All"),
                     ("MOTOR", "🔧 Engine"),
                     ("GETRIEBE", "⚙ Transmission"),
                     ("FAHRWERK", "🛞 Chassis & ABS"),
                     ("KAROSSERIE", "🚗 Body & Comfort"),
                     ("KOMMUNIKATION", "📡 Audio & Nav"),
-                    ("HOCHVOLT", "⚡ High-Voltage (EV)"),
+                    ("HOCHVOLT", "⚡ High-Voltage"),
                 ] {
-                    if defined_tab_button(ui, self.inpa_category_filter == code, friendly).clicked()
-                    {
+                    if defined_tab_button(ui, self.inpa_category_filter == code, friendly).clicked() {
                         self.inpa_category_filter = code.to_string();
                     }
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        // Master-Detail Layout: Left = Clean Module List (290px), Right = Focused Sub-Tab
-        ui.columns(2, |cols| {
-            fluent_card(&mut cols[0], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("1. Select Control Module")
-                            .size(14.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    if self.global_chassis_filter != "ALL" {
-                        status_badge(ui, &self.global_chassis_filter, COLOR_ACCENT);
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("🔍");
-                    ui.text_edit_singleline(&mut self.inpa_search);
-                    if !self.inpa_search.is_empty() && ui.small_button("✖").clicked() {
-                        self.inpa_search.clear();
-                    }
-                });
-                ui.add_space(6.0);
+        // Master-Detail Layout: Compact Left Sidebar (260px) + Dominant Right Viewport (75-80%)
+        let total_w = ui.available_width();
+        let sidebar_w = 260.0_f32;
+        let main_w = (total_w - sidebar_w - 16.0).max(420.0);
 
-                let q = self.inpa_search.to_lowercase();
-                let cat_filter = self.inpa_category_filter.clone();
-                let chassis_filter = self.global_chassis_filter.to_uppercase();
-                let mut newly_selected: Option<usize> = None;
+        ui.horizontal_top(|ui| {
+            // LEFT COLUMN: Compact Module Selector (260px)
+            ui.allocate_ui(egui::vec2(sidebar_w, ui.available_height()), |ui| {
+                fluent_card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Control Modules")
+                                .size(13.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        if self.global_chassis_filter != "ALL" {
+                            status_badge(ui, &self.global_chassis_filter, COLOR_ACCENT);
+                        }
+                    });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.label("🔍");
+                        ui.text_edit_singleline(&mut self.inpa_search);
+                        if !self.inpa_search.is_empty() && ui.small_button("✖").clicked() {
+                            self.inpa_search.clear();
+                        }
+                    });
+                    ui.add_space(5.0);
 
-                ScrollArea::vertical()
-                    .id_salt("clean_inpa_module_list")
-                    .max_height(430.0)
-                    .show(ui, |ui| {
-                        for (idx, entry) in self.inpa_scripts.iter().enumerate() {
-                            if cat_filter != "ALL"
-                                && !entry.category.to_uppercase().contains(&cat_filter)
-                            {
-                                continue;
-                            }
-                            if chassis_filter != "ALL" {
-                                if chassis_filter == "G/I-SERIES" {
-                                    if !entry.source_tier.contains("INPA64") {
-                                        continue;
-                                    }
-                                } else if !entry.series_list.to_uppercase().contains(&chassis_filter)
-                                    && !entry.source_tier.to_uppercase().contains(&chassis_filter)
+                    let q = self.inpa_search.to_lowercase();
+                    let cat_filter = self.inpa_category_filter.clone();
+                    let chassis_filter = self.global_chassis_filter.to_uppercase();
+                    let mut newly_selected: Option<usize> = None;
+
+                    ScrollArea::vertical()
+                        .id_salt("compact_inpa_module_list")
+                        .max_height(580.0)
+                        .show(ui, |ui| {
+                            for (idx, entry) in self.inpa_scripts.iter().enumerate() {
+                                if cat_filter != "ALL"
+                                    && !entry.category.to_uppercase().contains(&cat_filter)
                                 {
                                     continue;
                                 }
-                            }
-                            if !q.is_empty()
-                                && !entry.script_name.to_lowercase().contains(&q)
-                                && !entry.description.to_lowercase().contains(&q)
-                                && !entry.sgbd.to_lowercase().contains(&q)
-                                && !entry.abbrev.to_lowercase().contains(&q)
-                            {
-                                continue;
-                            }
+                                if chassis_filter != "ALL" {
+                                    if chassis_filter == "G/I-SERIES" {
+                                        if !entry.source_tier.contains("INPA64") {
+                                            continue;
+                                        }
+                                    } else if !entry.series_list.to_uppercase().contains(&chassis_filter)
+                                        && !entry.source_tier.to_uppercase().contains(&chassis_filter)
+                                    {
+                                        continue;
+                                    }
+                                }
+                                if !q.is_empty()
+                                    && !entry.script_name.to_lowercase().contains(&q)
+                                    && !entry.description.to_lowercase().contains(&q)
+                                    && !entry.sgbd.to_lowercase().contains(&q)
+                                    && !entry.abbrev.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
 
-                            let is_sel = idx == self.selected_inpa_idx;
-                            let bg = if is_sel {
-                                COLOR_ACCENT.gamma_multiply(0.25)
-                            } else {
-                                Color32::from_rgb(22, 26, 36)
-                            };
-                            let border = if is_sel {
-                                COLOR_ACCENT_HOVER
-                            } else {
-                                COLOR_CARD_BORDER
-                            };
+                                let is_sel = idx == self.selected_inpa_idx;
+                                let bg = if is_sel {
+                                    COLOR_ACCENT.gamma_multiply(0.25)
+                                } else {
+                                    Color32::from_rgb(20, 24, 34)
+                                };
+                                let border = if is_sel {
+                                    COLOR_ACCENT_HOVER
+                                } else {
+                                    COLOR_CARD_BORDER
+                                };
 
-                            let resp = egui::Frame::NONE
-                                .fill(bg)
-                                .stroke(Stroke::new(1.0_f32, border))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(&entry.description)
-                                            .size(13.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} • SGBD: {} • Series: {}",
-                                            entry.script_name, entry.sgbd, entry.series_list
-                                        ))
-                                        .size(11.0)
-                                        .color(COLOR_TEXT_MUTED),
-                                    );
-                                });
-                            if ui
-                                .interact(
-                                    resp.response.rect,
-                                    ui.make_persistent_id(("inpa_card", idx)),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                            {
-                                newly_selected = Some(idx);
+                                let cat_tag = match entry.category.as_str() {
+                                    "MOTOR" => "ENG",
+                                    "GETRIEBE" => "GBX",
+                                    "FAHRWERK" => "ABS",
+                                    "KAROSSERIE" => "BDY",
+                                    "KOMMUNIKATION" => "INF",
+                                    "HOCHVOLT" => "BAT",
+                                    _ => "ECU",
+                                };
+
+                                let resp = egui::Frame::NONE
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            status_badge(ui, cat_tag, if is_sel { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(&entry.description)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(if is_sel { Color32::WHITE } else { COLOR_TEXT_PRIMARY }),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("{}.prg", entry.sgbd.to_lowercase()))
+                                                        .size(10.5)
+                                                        .color(COLOR_TEXT_MUTED),
+                                                );
+                                            });
+                                        });
+                                    });
+
+                                if ui
+                                    .interact(
+                                        resp.response.rect,
+                                        ui.make_persistent_id(("compact_inpa_card", idx)),
+                                        egui::Sense::click(),
+                                    )
+                                    .clicked()
+                                {
+                                    newly_selected = Some(idx);
+                                }
+                                ui.add_space(3.0);
                             }
-                            ui.add_space(4.0);
+                        });
+
+                    if let Some(idx) = newly_selected {
+                        self.selected_inpa_idx = idx;
+                        if let Some(entry) = self.inpa_scripts.get(idx) {
+                            self.live_target_sgbd = if entry.sgbd.eq_ignore_ascii_case("Alle") || entry.sgbd.is_empty() {
+                                "F01".to_string()
+                            } else {
+                                entry.sgbd.clone()
+                            };
+                            self.disassembled_ipo = Some(disassemble_ipo_file(entry));
+                            if let Some(ref dis) = self.disassembled_ipo {
+                                if let Some(st_job) = dis.referenced_jobs.iter().find(|j| j.to_uppercase().starts_with("STATUS_")) {
+                                    self.live_status_job = st_job.clone();
+                                } else {
+                                    self.live_status_job = "STATUS_LESEN".into();
+                                }
+                            }
                         }
-                    });
-
-                if let Some(idx) = newly_selected {
-                    self.selected_inpa_idx = idx;
-                    if let Some(entry) = self.inpa_scripts.get(idx) {
-                        self.disassembled_ipo = Some(disassemble_ipo_file(entry));
                     }
-                }
+                });
             });
 
-            // Right Column: Focused Sub-Tabs (Quick Actions | Live Gauges | Script Inspector)
-            fluent_card(&mut cols[1], |ui| {
-                let Some(entry) = self.inpa_scripts.get(self.selected_inpa_idx).cloned() else {
-                    return;
-                };
-                let target_sgbd = if entry.sgbd.eq_ignore_ascii_case("Alle") || entry.sgbd.is_empty()
-                {
-                    "F01".to_string()
-                } else {
-                    entry.sgbd.clone()
-                };
+            ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&entry.description)
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    status_badge(ui, &target_sgbd, COLOR_SUCCESS);
-                });
-                ui.add_space(6.0);
+            // RIGHT COLUMN: Dominant Workspace & Live Telemetry Viewport (fills 75-80%)
+            ui.allocate_ui(egui::vec2(main_w, ui.available_height()), |ui| {
+                fluent_card(ui, |ui| {
+                    let Some(entry) = self.inpa_scripts.get(self.selected_inpa_idx).cloned() else {
+                        ui.label("No control module selected");
+                        return;
+                    };
+                    let target_sgbd = if entry.sgbd.eq_ignore_ascii_case("Alle") || entry.sgbd.is_empty() {
+                        "F01".to_string()
+                    } else {
+                        entry.sgbd.clone()
+                    };
 
-                ui.horizontal(|ui| {
-                    if defined_tab_button(
-                        ui,
-                        self.inpa_sub_tab == InpaSubTab::QuickActions,
-                        "🎛 Quick Actions & Faults",
-                    )
-                    .clicked()
-                    {
-                        self.inpa_sub_tab = InpaSubTab::QuickActions;
-                    }
-                    if defined_tab_button(
-                        ui,
-                        self.inpa_sub_tab == InpaSubTab::Activations,
-                        "⚡ Activations & Testing (F6)",
-                    )
-                    .clicked()
-                    {
-                        self.inpa_sub_tab = InpaSubTab::Activations;
-                        self.live_gauges_polling = true;
-                        self.poll_live_gauges(true);
-                    }
-                    if defined_tab_button(
-                        ui,
-                        self.inpa_sub_tab == InpaSubTab::LiveGauges,
-                        "📈 Live Analog Gauges",
-                    )
-                    .clicked()
-                    {
-                        self.inpa_sub_tab = InpaSubTab::LiveGauges;
-                    }
-                    if defined_tab_button(
-                        ui,
-                        self.inpa_sub_tab == InpaSubTab::ScriptInspector,
-                        "🔬 .IPO / .IPS Inspector",
-                    )
-                    .clicked()
-                    {
-                        self.inpa_sub_tab = InpaSubTab::ScriptInspector;
-                    }
-                });
-                ui.add_space(10.0);
+                    // Header Bar
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&entry.description)
+                                .size(16.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        status_badge(ui, &format!("{}.prg", target_sgbd.to_lowercase()), COLOR_SUCCESS);
+                        ui.label(RichText::new(format!("Script: {} • {}", entry.script_name, entry.series_list)).size(11.0).color(COLOR_TEXT_MUTED));
+                    });
+                    ui.add_space(6.0);
 
-                let mut job_to_run: Option<String> = None;
-
-                match self.inpa_sub_tab {
-                    InpaSubTab::QuickActions => {
-                        let mut switch_to_activations = false;
-                        let mut switch_to_live_gauges = false;
-                        if let Some(ref dis) = self.disassembled_ipo {
-                            ui.label(
-                                RichText::new("Click any diagnostic function below:")
-                                    .size(12.0)
-                                    .color(COLOR_TEXT_SECONDARY),
-                            );
-                            ui.add_space(4.0);
-                            egui::Grid::new("inpa_big_softkeys")
-                                .num_columns(2)
-                                .spacing([10.0, 8.0])
-                                .show(ui, |ui| {
-                                    for (i, sk) in dis.softkeys.iter().enumerate() {
-                                        if ui
-                                            .add_sized(
-                                                [210.0, 34.0],
-                                                egui::Button::new(
-                                                    RichText::new(&sk.title_en).size(12.5).strong(),
-                                                ),
-                                            )
-                                            .clicked()
-                                        {
-                                            if sk.key_label == "F6"
-                                                || sk.title_en.contains("Activations")
-                                                || sk.title_de.contains("Steuern")
-                                                || sk.title_de.contains("Ansteuern")
-                                            {
-                                                switch_to_activations = true;
-                                            } else if sk.key_label == "F5"
-                                                || sk.title_en.contains("Status")
-                                                || sk.title_de.contains("Status")
-                                            {
-                                                switch_to_live_gauges = true;
-                                            } else {
-                                                job_to_run = Some(sk.default_job.clone());
-                                            }
-                                        }
-                                        if i % 2 == 1 {
-                                            ui.end_row();
-                                        }
+                    // Sub-Tab Switcher & Real-Time Language Selector
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("inpa_language_selector")
+                                .selected_text(self.inpa_language.display_name())
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    for lang in InpaLanguage::ALL {
+                                        ui.selectable_value(&mut self.inpa_language, lang, lang.display_name());
                                     }
                                 });
+                            ui.label(RichText::new("🌐 Language:").size(12.0).color(COLOR_TEXT_SECONDARY));
+                        });
+                        if defined_tab_button(
+                            ui,
+                            self.inpa_sub_tab == InpaSubTab::QuickActions,
+                            "🎛 Quick Overview & Faults",
+                        )
+                        .clicked()
+                        {
+                            self.inpa_sub_tab = InpaSubTab::QuickActions;
                         }
-
-                        if switch_to_activations {
+                        if defined_tab_button(
+                            ui,
+                            self.inpa_sub_tab == InpaSubTab::LiveGauges,
+                            "📊 Live Status & Telemetry (F5)",
+                        )
+                        .clicked()
+                        {
+                            self.inpa_sub_tab = InpaSubTab::LiveGauges;
+                            self.live_target_sgbd = target_sgbd.clone();
+                        }
+                        if defined_tab_button(
+                            ui,
+                            self.inpa_sub_tab == InpaSubTab::Activations,
+                            "⚡ Activations & Testing (F6)",
+                        )
+                        .clicked()
+                        {
                             self.inpa_sub_tab = InpaSubTab::Activations;
                             self.live_gauges_polling = true;
                             self.poll_live_gauges(true);
-                        } else if switch_to_live_gauges {
-                            self.inpa_sub_tab = InpaSubTab::LiveGauges;
-                            self.live_target_sgbd = target_sgbd.clone();
-                            self.live_gauges_polling = true;
-                            self.poll_live_gauges(true);
                         }
+                        if defined_tab_button(
+                            ui,
+                            self.inpa_sub_tab == InpaSubTab::ScriptInspector,
+                            "🔬 .IPO / .IPS Inspector",
+                        )
+                        .clicked()
+                        {
+                            self.inpa_sub_tab = InpaSubTab::ScriptInspector;
+                        }
+                    });
+                    ui.add_space(8.0);
 
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(6.0);
+                    let mut job_to_run: Option<String> = None;
 
-                        // Clean inline summary of the latest response
-                        if let Some(ref resp) = self.last_response {
-                            let is_dtc_job = resp.job.contains("FS_LESEN") || resp.job.contains("FEHLER") || resp.job.contains("IS_LESEN");
-
-                            ui.horizontal(|ui| {
+                    match self.inpa_sub_tab {
+                        InpaSubTab::QuickActions => {
+                            let mut switch_to_activations = false;
+                            let mut switch_to_live_gauges = false;
+                            if let Some(ref dis) = self.disassembled_ipo {
                                 ui.label(
-                                    RichText::new(format!(
-                                        "Latest Result: {} :: {}",
-                                        resp.sgbd, resp.job
-                                    ))
-                                    .strong()
-                                    .color(Color32::WHITE),
+                                    RichText::new("Diagnostic Functions for this ECU:")
+                                        .size(12.0)
+                                        .color(COLOR_TEXT_SECONDARY),
                                 );
-                                status_badge(ui, &resp.status, if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER });
-                                ui.label(RichText::new(format!("{} fields | {} ms", resp.fields.len(), resp.duration_ms)).color(COLOR_TEXT_MUTED).size(12.0));
-                            });
-                            ui.add_space(4.0);
-
-                            if is_dtc_job {
-                                let fault_count = resp.fields.iter()
-                                    .find(|f| f.name == "F_ANZ" || f.name == "F_ANZ_NR" || f.name == "FEHLER_ANZAHL" || f.name == "ANZ_FEHLER")
-                                    .and_then(|f| f.value.trim().parse::<u32>().ok())
-                                    .unwrap_or_else(|| {
-                                        resp.fields.iter().filter(|f| f.name == "F_ORT_NR" || f.name.starts_with("F_ORT")).count() as u32
-                                    });
-
-                                if fault_count == 0 {
-                                    egui::Frame::NONE
-                                        .fill(Color32::from_rgb(18, 40, 28))
-                                        .stroke(Stroke::new(1.0_f32, COLOR_SUCCESS))
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(egui::Margin::symmetric(14, 10))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(RichText::new("✓ No Diagnostic Fault Codes Stored (Fehlerspeicher sauber)").strong().color(COLOR_SUCCESS).size(13.0));
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    status_badge(ui, "ECU MEMORY CLEAN", COLOR_SUCCESS);
-                                                });
-                                            });
-                                        });
-                                } else {
-                                    // Parse DTC records
-                                    let mut dtc_groups: std::collections::BTreeMap<i16, Vec<&api64::ApiResultField>> = std::collections::BTreeMap::new();
-                                    for f in &resp.fields {
-                                        if f.set_index >= 1 {
-                                            dtc_groups.entry(f.set_index).or_default().push(f);
-                                        }
-                                    }
-                                    if dtc_groups.is_empty() {
-                                        dtc_groups.insert(1, resp.fields.iter().collect());
-                                    }
-
-                                    ScrollArea::vertical()
-                                        .id_salt("inpa_dtc_cards_scroll")
-                                        .max_height(280.0)
-                                        .show(ui, |ui| {
-                                            for (_set_idx, fields) in &dtc_groups {
-                                                let ort_nr = fields.iter().find(|f| f.name == "F_ORT_NR" || f.name.contains("ORT_NR")).map(|f| f.value.as_str()).unwrap_or("");
-                                                let ort_text = fields.iter().find(|f| f.name == "F_ORT_TEXT" || f.name.contains("ORT_TEXT")).map(|f| f.value.as_str()).unwrap_or("Unknown Fault Location");
-                                                let art_text = fields.iter().find(|f| f.name == "F_ART_TEXT" || f.name.starts_with("F_ART") || f.name.contains("SYMPTOM")).map(|f| f.value.as_str()).unwrap_or("");
-                                                let hfk = fields.iter().find(|f| f.name == "F_HFK" || f.name.contains("HAEUFIG")).map(|f| f.value.as_str()).unwrap_or("");
-                                                let freeze_km = fields.iter().find(|f| f.name == "F_UW_KM").map(|f| f.value.as_str()).unwrap_or("");
-
-                                                if ort_nr.is_empty() && ort_text == "Unknown Fault Location" {
-                                                    continue;
+                                ui.add_space(4.0);
+                                egui::Grid::new("inpa_big_softkeys")
+                                    .num_columns(2)
+                                    .spacing([10.0, 8.0])
+                                    .show(ui, |ui| {
+                                        for (i, sk) in dis.softkeys.iter().enumerate() {
+                                            if ui
+                                                .add_sized(
+                                                    [210.0, 32.0],
+                                                    egui::Button::new(
+                                                        RichText::new(sk.title_for_lang(self.inpa_language)).size(12.5).strong(),
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                if sk.key_label == "F6"
+                                                    || sk.title_en.contains("Activations")
+                                                    || sk.title_de.contains("Steuern")
+                                                    || sk.title_de.contains("Ansteuern")
+                                                {
+                                                    switch_to_activations = true;
+                                                } else if sk.key_label == "F5"
+                                                    || sk.title_en.contains("Status")
+                                                    || sk.title_de.contains("Status")
+                                                {
+                                                    switch_to_live_gauges = true;
+                                                } else {
+                                                    job_to_run = Some(sk.default_job.clone());
                                                 }
-
-                                                egui::Frame::NONE
-                                                    .fill(Color32::from_rgb(32, 22, 28))
-                                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(180, 50, 60)))
-                                                    .corner_radius(CornerRadius::same(6))
-                                                    .inner_margin(egui::Margin::symmetric(14, 10))
-                                                    .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            let hex_display = if let Ok(n) = ort_nr.parse::<u32>() { format!("{ort_nr} (0x{n:02X})") } else { ort_nr.to_string() };
-                                                            status_badge(ui, &format!("FAULT CODE: {hex_display}"), COLOR_DANGER);
-                                                            ui.label(RichText::new(ort_text).strong().color(Color32::WHITE).size(13.5));
-                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                if !hfk.is_empty() {
-                                                                    ui.label(RichText::new(format!("Frequency: {hfk}")).color(COLOR_TEXT_SECONDARY).size(12.0));
-                                                                }
-                                                            });
-                                                        });
-                                                        if !art_text.is_empty() {
-                                                            ui.add_space(2.0);
-                                                            ui.label(RichText::new(format!("Failure Mode / Symptom: {art_text}")).color(Color32::from_rgb(255, 180, 180)).size(12.0));
-                                                        }
-                                                        if !freeze_km.is_empty() {
-                                                            ui.add_space(3.0);
-                                                            ui.label(RichText::new(format!("Snapshot Mileage: {freeze_km} km")).size(11.5).color(COLOR_TEXT_MUTED));
-                                                        }
-                                                    });
-                                                ui.add_space(6.0);
                                             }
-                                        });
-                                }
-                                ui.add_space(6.0);
+                                            if i % 2 == 1 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
                             }
 
-                            ScrollArea::vertical()
-                                .id_salt("inpa_inline_summary")
-                                .max_height(380.0)
-                                .show(ui, |ui| {
-                                    for f in resp.fields.iter().filter(|f| f.set_index >= 1 || resp.fields.len() < 5) {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&f.name)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(COLOR_ACCENT_HOVER)
-                                                    .size(12.0),
-                                            );
-                                            ui.label(
-                                                RichText::new(&f.english_label)
-                                                    .size(12.0)
-                                                    .color(COLOR_TEXT_SECONDARY),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{} {}",
-                                                            f.value,
-                                                            if f.unit == "-" { "" } else { &f.unit }
-                                                        ))
-                                                        .size(12.5)
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                        ui.separator();
-                                    }
-                                });
-                        }
-                    }
-                    InpaSubTab::Activations => {
-                        self.render_inpa_activations(ui);
-                    }
-                    InpaSubTab::LiveGauges => {
-                        // First-Class Hardware / ICOM A2 Interface Control Card
-                        let current_iface = self.api64_health.interface_type.to_uppercase();
-                        if current_iface.contains("REMOTE") {
-                            egui::Frame::NONE
-                                .fill(Color32::from_rgb(18, 30, 48))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 90, 150)))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(14, 9))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("🌐 BMW ICOM A2 Interface (EDIABAS REMOTE over TCP)").strong().color(Color32::WHITE).size(13.0));
-                                        status_badge(ui, "ICOM REMOTE ACTIVE", COLOR_SUCCESS);
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.small_button("⚙️ Open Apex Link (Full INI Config)").clicked() {
-                                                launch_apex_link();
-                                            }
-                                            if ui.small_button("Switch to STD:OBD (USB K+DCAN)").clicked() {
-                                                match api64::set_ediabas_interface("STD:OBD") {
-                                                    Ok(msg) => {
-                                                        self.status_banner = msg;
-                                                        self.api64_health.interface_type = "STD:OBD".into();
-                                                    }
-                                                    Err(e) => self.status_banner = format!("Failed: {e}"),
-                                                }
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Target ICOM IP:").size(12.0).color(COLOR_TEXT_SECONDARY));
-                                        ui.add(egui::TextEdit::singleline(&mut self.icom_ip_input).desired_width(120.0));
-                                        ui.label(RichText::new("Port:").size(12.0).color(COLOR_TEXT_SECONDARY));
-                                        ui.add(egui::TextEdit::singleline(&mut self.icom_port_input).desired_width(55.0));
-
-                                        if ui.button("💾 Save Target").clicked() {
-                                            if let Ok(p) = self.icom_port_input.trim().parse::<u16>() {
-                                                match api64::set_ediabas_remote_host(&self.icom_ip_input, p) {
-                                                    Ok(msg) => {
-                                                        self.status_banner = msg;
-                                                        self.api64_health.remote_host = self.icom_ip_input.clone();
-                                                        self.api64_health.remote_port = p;
-                                                    }
-                                                    Err(e) => self.status_banner = e,
-                                                }
-                                            }
-                                        }
-
-                                        if ui.button("📶 Test ICOM Port 6801 Ping").clicked() {
-                                            let p = self.icom_port_input.trim().parse::<u16>().unwrap_or(6801);
-                                            self.icom_ping_status = Some(api64::ping_icom_tcp(&self.icom_ip_input, p, 1500));
-                                        }
-
-                                        if let Some(ref st) = self.icom_ping_status {
-                                            match st {
-                                                Ok(latency) => status_badge(ui, &format!("ONLINE ({}ms)", latency), COLOR_SUCCESS),
-                                                Err(err) => status_badge(ui, &format!("OFFLINE ({})", err), COLOR_DANGER),
-                                            }
-                                        }
-                                    });
-                                });
-                            ui.add_space(8.0);
-                        } else {
-                            egui::Frame::NONE
-                                .fill(Color32::from_rgb(26, 32, 44))
-                                .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(14, 9))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("🔌 Active Interface: {}", self.api64_health.interface_type)).strong().size(13.0));
-                                        status_badge(ui, "USB K+DCAN", COLOR_ACCENT);
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.button("⚙️ Open Apex Link (Full INI Config)").clicked() {
-                                                launch_apex_link();
-                                            }
-                                            if ui.button("👉 Switch to REMOTE (ICOM A2 @ 192.168.68.41:6801)").clicked() {
-                                                match api64::set_ediabas_interface("REMOTE") {
-                                                    Ok(msg) => {
-                                                        self.status_banner = msg;
-                                                        self.api64_health.interface_type = "REMOTE".into();
-                                                    }
-                                                    Err(e) => self.status_banner = format!("Failed: {e}"),
-                                                }
-                                            }
-                                        });
-                                    });
-                                });
-                            ui.add_space(8.0);
-                        }
-
-                        ui.horizontal(|ui| {
-                            let stream_btn_text = if self.live_gauges_polling {
-                                "⏹ Stop Live Polling"
-                            } else {
-                                "▶ Start Live Telemetry Stream"
-                            };
-                            let stream_btn_col = if self.live_gauges_polling {
-                                COLOR_DANGER
-                            } else {
-                                COLOR_SUCCESS
-                            };
-
-                            if ui
-                                .add(egui::Button::new(RichText::new(stream_btn_text).color(Color32::WHITE).strong().size(13.0)).fill(stream_btn_col).min_size(egui::vec2(190.0, 30.0)))
-                                .clicked()
-                            {
-                                self.live_gauges_polling = !self.live_gauges_polling;
-                                crate::debug_log::log_event(
-                                    "UI_BTN",
-                                    &format!("Live gauges stream toggled: polling={}", self.live_gauges_polling),
-                                );
-                            }
-
-                            if ui.button(RichText::new("🔄 Single-Shot Poll").strong().size(12.5)).clicked() {
+                            if switch_to_activations {
+                                self.inpa_sub_tab = InpaSubTab::Activations;
+                                self.live_gauges_polling = true;
+                                self.poll_live_gauges(true);
+                            } else if switch_to_live_gauges {
+                                self.inpa_sub_tab = InpaSubTab::LiveGauges;
+                                self.live_target_sgbd = target_sgbd.clone();
+                                self.live_gauges_polling = true;
                                 self.poll_live_gauges(true);
                             }
 
-                            if self.live_gauges_polling {
-                                status_badge(ui, "● STREAMING (150ms)", COLOR_SUCCESS);
-                            } else {
-                                status_badge(ui, "○ STANDBY", COLOR_TEXT_MUTED);
-                            }
-
-                            ui.separator();
-                            ui.label(RichText::new("Target SGBD:").strong().size(12.0));
-                            egui::ComboBox::from_id_salt("live_target_engine_picker")
-                                .width(185.0)
-                                .selected_text(&self.live_target_sgbd)
-                                .show_ui(ui, |ui| {
-                                    for (sg, label) in [
-                                        ("ms410ds3", "ms410ds3 (E36/E39 M52)"),
-                                        ("dsc57", "dsc57 (E39/E38/E53 DSC 5.7)"),
-                                        ("asc5", "asc5 (E39 ASC 5)"),
-                                        ("dsc_60", "dsc_60 (E46 MK60 DSC)"),
-                                        ("ms420ds0", "ms420ds0 (E39/E46 M52TU)"),
-                                        ("ms430ds0", "ms430ds0 (E39/E46/E53 M54)"),
-                                        ("d50m57", "d50m57 (E39 525d/530d M57)"),
-                                        ("me72", "me72 (E39 535i/540i M62TU)"),
-                                        ("msd80", "msd80 (E90/E60 N54/N53)"),
-                                    ] {
-                                        ui.selectable_value(&mut self.live_target_sgbd, sg.to_string(), label);
-                                    }
+                            // Output summary for QuickActions
+                            if let Some(ref resp) = self.last_response {
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("Results: {} :: {}", resp.sgbd, resp.job))
+                                            .strong()
+                                            .size(13.0)
+                                            .color(Color32::WHITE),
+                                    );
+                                    status_badge(
+                                        ui,
+                                        &resp.status,
+                                        if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER },
+                                    );
+                                    ui.label(format!("{} ms • {} fields", resp.duration_ms, resp.fields.len()));
                                 });
-                            ui.add(egui::TextEdit::singleline(&mut self.live_target_sgbd).desired_width(85.0));
+                                ui.add_space(4.0);
 
-                            // Quick SGBD Chips
-                            for (chip_sgbd, chip_label) in [
-                                ("ms410ds3", "M52 (MS41)"),
-                                ("dsc57", "E39 DSC 5.7"),
-                                ("asc5", "E39 ASC 5"),
-                                ("ms430ds0", "M54 (MS43)"),
-                            ] {
-                                if ui.small_button(chip_label).clicked() {
-                                    self.live_target_sgbd = chip_sgbd.into();
-                                }
+                                ScrollArea::vertical()
+                                    .id_salt("inpa_inline_summary_v2")
+                                    .max_height(280.0)
+                                    .show(ui, |ui| {
+                                        for f in resp.fields.iter().filter(|f| f.set_index >= 1 || resp.fields.len() < 8) {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(&f.name)
+                                                        .monospace()
+                                                        .strong()
+                                                        .color(COLOR_ACCENT_HOVER)
+                                                        .size(12.0),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&f.english_label)
+                                                        .size(11.5)
+                                                        .color(COLOR_TEXT_SECONDARY),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{} {}",
+                                                                f.value,
+                                                                if f.unit == "-" { "" } else { &f.unit }
+                                                            ))
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(Color32::WHITE),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.separator();
+                                        }
+                                    });
                             }
-                        });
-                        ui.add_space(10.0);
+                        }
 
-                        let is_chassis = {
-                            let s = self.live_target_sgbd.to_lowercase();
-                            s.starts_with("dsc") || s.starts_with("asc") || s.starts_with("abs") || s.contains("mk20") || s.contains("mk60")
-                        };
+                        InpaSubTab::Activations => {
+                            self.render_inpa_activations(ui);
+                        }
 
-                        if is_chassis {
-                            // Dedicated 4-Wheel Speed & Dynamic Chassis Dashboard
+                        InpaSubTab::LiveGauges => {
+                            // Top Hardware Interface Status Card
+                            let current_iface = self.api64_health.interface_type.to_uppercase();
                             egui::Frame::NONE
-                                .fill(Color32::from_rgb(18, 26, 38))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 75, 115)))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(16, 12))
+                                .fill(if current_iface.contains("REMOTE") { Color32::from_rgb(18, 30, 48) } else { Color32::from_rgb(26, 32, 44) })
+                                .stroke(Stroke::new(1.0_f32, if current_iface.contains("REMOTE") { Color32::from_rgb(38, 90, 150) } else { COLOR_CARD_BORDER }))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(12, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("🏎️ 4-Wheel Individual Speed Telemetry (INPA Status Geschw)").strong().size(14.0).color(Color32::WHITE));
-                                        let max_spd = self.live_wheel_fl.max(self.live_wheel_fr).max(self.live_wheel_rl).max(self.live_wheel_rr);
-                                        let min_spd = self.live_wheel_fl.min(self.live_wheel_fr).min(self.live_wheel_rl).min(self.live_wheel_rr);
-                                        if (max_spd - min_spd) > 4.0 && min_spd > 3.0 {
-                                            status_badge(ui, &format!("⚠️ SPEED DELTA {:.1} km/h", max_spd - min_spd), COLOR_WARNING);
+                                        ui.label(RichText::new(format!("🔌 Active Connection: {}", self.api64_health.interface_type)).strong().size(12.5).color(Color32::WHITE));
+                                        if current_iface.contains("REMOTE") {
+                                            status_badge(ui, &format!("ICOM REMOTE ({}:{})", self.api64_health.remote_host, self.api64_health.remote_port), COLOR_SUCCESS);
                                         } else {
-                                            status_badge(ui, "✓ 4-WHEEL SENSORS SYNCHRONIZED", COLOR_SUCCESS);
-                                        }
-                                    });
-                                    ui.add_space(8.0);
-
-                                    // Front Axle: Left & Right
-                                    ui.columns(2, |cols| {
-                                        cols[0].vertical(|ui| {
-                                            ui.label(RichText::new("FRONT LEFT (VL)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_fl)).strong().size(22.0).color(COLOR_ACCENT));
-                                            ui.add(ProgressBar::new((self.live_wheel_fl / 250.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT).desired_height(10.0));
-                                        });
-                                        cols[1].vertical(|ui| {
-                                            ui.label(RichText::new("FRONT RIGHT (VR)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_fr)).strong().size(22.0).color(COLOR_ACCENT));
-                                            ui.add(ProgressBar::new((self.live_wheel_fr / 250.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT).desired_height(10.0));
-                                        });
-                                    });
-
-                                    ui.add_space(10.0);
-
-                                    // Rear Axle: Left & Right
-                                    ui.columns(2, |cols| {
-                                        cols[0].vertical(|ui| {
-                                            ui.label(RichText::new("REAR LEFT (HL)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_rl)).strong().size(22.0).color(COLOR_SUCCESS));
-                                            ui.add(ProgressBar::new((self.live_wheel_rl / 250.0).clamp(0.0, 1.0)).fill(COLOR_SUCCESS).desired_height(10.0));
-                                        });
-                                        cols[1].vertical(|ui| {
-                                            ui.label(RichText::new("REAR RIGHT (HR)").strong().size(12.0).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1} km/h", self.live_wheel_rr)).strong().size(22.0).color(COLOR_SUCCESS));
-                                            ui.add(ProgressBar::new((self.live_wheel_rr / 250.0).clamp(0.0, 1.0)).fill(COLOR_SUCCESS).desired_height(10.0));
-                                        });
-                                    });
-
-                                    ui.add_space(12.0);
-                                    ui.separator();
-                                    ui.add_space(8.0);
-
-                                    // Hydraulic Pressure & Inertial Sensors
-                                    ui.columns(3, |cols| {
-                                        cols[0].vertical(|ui| {
-                                            ui.label(RichText::new("Brake Master Pressure").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1} bar", self.live_brake_press)).strong().size(18.0).color(if self.live_brake_press > 5.0 { COLOR_DANGER } else { Color32::WHITE }));
-                                            ui.add(ProgressBar::new((self.live_brake_press / 150.0).clamp(0.0, 1.0)).fill(COLOR_DANGER).desired_height(8.0));
-                                        });
-                                        cols[1].vertical(|ui| {
-                                            ui.label(RichText::new("Lateral Acceleration").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.2} m/s²", self.live_lat_accel)).strong().size(18.0).color(COLOR_ACCENT_HOVER));
-                                            ui.add(ProgressBar::new(((self.live_lat_accel.abs()) / 15.0).clamp(0.0, 1.0)).fill(COLOR_ACCENT_HOVER).desired_height(8.0));
-                                        });
-                                        cols[2].vertical(|ui| {
-                                            ui.label(RichText::new("Steering Angle (LWS)").strong().size(11.5).color(COLOR_TEXT_SECONDARY));
-                                            ui.label(RichText::new(format!("{:.1}°", self.live_steer_angle)).strong().size(18.0).color(Color32::WHITE));
-                                            ui.add(ProgressBar::new((self.live_steer_angle.abs() / 450.0).clamp(0.0, 1.0)).fill(Color32::WHITE).desired_height(8.0));
-                                        });
-                                    });
-
-                                    ui.add_space(10.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Brake Light Switch (BLS):").size(12.0).color(COLOR_TEXT_SECONDARY));
-                                        if self.live_brake_switch {
-                                            status_badge(ui, "● PRESSED / BRAKING", COLOR_DANGER);
-                                        } else {
-                                            status_badge(ui, "○ OFF / RELEASED", COLOR_TEXT_MUTED);
-                                        }
-
-                                        ui.add_space(16.0);
-                                        ui.label(RichText::new("ASC Switch:").size(12.0).color(COLOR_TEXT_SECONDARY));
-                                        if self.live_asc_button {
-                                            status_badge(ui, "● BUTTON PRESSED", COLOR_WARNING);
-                                        } else {
-                                            status_badge(ui, "○ NORMAL / ACTIVE", COLOR_SUCCESS);
+                                            status_badge(ui, "USB STD:OBD", COLOR_ACCENT);
                                         }
 
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(RichText::new(format!("Terminal 30: {:.1} V", self.live_batt_volt)).strong().color(COLOR_SUCCESS).size(12.5));
+                                            if ui.small_button("⚙️ Open Apex Link").clicked() {
+                                                launch_apex_link();
+                                            }
+                                            if crate::paths_config::BimmerDeskPaths::global().is_ista_installed() {
+                                                if ui.small_button("🩺 Open ISTA").on_hover_text("Brings up running ISTA-D (Rheingold) window or launches native client with 0 duplicates").clicked() {
+                                                    let ista_exe = format!(
+                                                        r"{}\TesterGUI\bin\Release\ISTAGUI.exe",
+                                                        crate::paths_config::BimmerDeskPaths::global().ista_dir
+                                                    );
+                                                    match factory_tools::launch_factory_gui_tool(&ista_exe, None) {
+                                                        Ok(msg) => self.status_banner = msg,
+                                                        Err(err) => self.status_banner = err,
+                                                    }
+                                                }
+                                            }
+                                            if current_iface.contains("REMOTE") {
+                                                if ui.small_button("📶 Ping ICOM").clicked() {
+                                                    let host = if self.api64_health.remote_host.is_empty() { "192.168.68.41" } else { &self.api64_health.remote_host };
+                                                    self.icom_ping_status = Some(api64::ping_icom_tcp(host, self.api64_health.remote_port, 1000));
+                                                }
+                                                if let Some(ref st) = self.icom_ping_status {
+                                                    match st {
+                                                        Ok(latency) => status_badge(ui, &format!("ONLINE ({}ms)", latency), COLOR_SUCCESS),
+                                                        Err(err) => status_badge(ui, &format!("OFFLINE ({})", err), COLOR_DANGER),
+                                                    }
+                                                }
+                                                if ui.small_button("Switch to STD:OBD").clicked() {
+                                                    if let Ok(msg) = api64::set_ediabas_interface("STD:OBD") {
+                                                        self.status_banner = msg;
+                                                        self.api64_health.interface_type = "STD:OBD".into();
+                                                    }
+                                                }
+                                            } else {
+                                                if ui.small_button("Switch to REMOTE (ICOM)").clicked() {
+                                                    if let Ok(msg) = api64::set_ediabas_interface("REMOTE") {
+                                                        self.status_banner = msg;
+                                                        self.api64_health.interface_type = "REMOTE".into();
+                                                    }
+                                                }
+                                            }
                                         });
                                     });
                                 });
-                        } else {
-                            let gauges = [
-                                ("Engine Speed (RPM)", self.live_rpm, 7000.0_f32, "1/min", COLOR_ACCENT),
-                                ("Coolant Temperature", self.live_coolant, 130.0_f32, "°C", if self.live_coolant > 105.0 { COLOR_DANGER } else if self.live_coolant > 75.0 { COLOR_SUCCESS } else { COLOR_ACCENT_HOVER }),
-                                ("Engine Oil Temperature", self.live_oil_temp, 150.0_f32, "°C", COLOR_SUCCESS),
-                                ("Battery Voltage (KL30 / UBATT)", self.live_batt_volt, 16.0_f32, "V", if self.live_batt_volt < 12.0 { COLOR_WARNING } else { COLOR_SUCCESS }),
-                                ("Throttle Angle / Potentiometer", self.live_throttle, 100.0_f32, "%", COLOR_WARNING),
-                                ("Road Speed", self.live_speed, 260.0_f32, "km/h", COLOR_ACCENT),
-                                ("Intake Air Temperature (IAT)", self.live_iat, 80.0_f32, "°C", COLOR_TEXT_SECONDARY),
-                            ];
+                            ui.add_space(6.0);
 
-                            for (title, val, max_v, unit, col) in gauges {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(title).strong().size(13.5).color(Color32::WHITE));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{val:.1} {unit}"))
-                                                    .monospace()
-                                                    .strong()
-                                                    .size(17.0)
-                                                    .color(col),
-                                            );
-                                        },
+                            // Dedicated Live Status Controls
+                            ui.horizontal(|ui| {
+                                let stream_btn_text = if self.live_gauges_polling {
+                                    "⏹ Stop Live Stream"
+                                } else {
+                                    "▶ Start Live Stream"
+                                };
+                                let stream_btn_col = if self.live_gauges_polling {
+                                    COLOR_DANGER
+                                } else {
+                                    COLOR_SUCCESS
+                                };
+
+                                if ui
+                                    .add(egui::Button::new(RichText::new(stream_btn_text).color(Color32::WHITE).strong().size(13.0)).fill(stream_btn_col).min_size(egui::vec2(170.0, 30.0)))
+                                    .clicked()
+                                {
+                                    self.live_gauges_polling = !self.live_gauges_polling;
+                                }
+
+                                if ui.button(RichText::new("🔄 Single Poll").strong().size(12.5)).clicked() {
+                                    self.poll_live_gauges(true);
+                                }
+
+                                if self.live_gauges_polling {
+                                    status_badge(ui, &format!("● STREAMING ({}ms)", self.live_poll_interval_ms), COLOR_SUCCESS);
+                                } else {
+                                    status_badge(ui, "○ STANDBY", COLOR_TEXT_MUTED);
+                                }
+
+                                ui.separator();
+                                ui.label(RichText::new("Poll Rate:").size(12.0));
+                                for ms in [150_u64, 300, 500, 1000] {
+                                    if ui.selectable_label(self.live_poll_interval_ms == ms, format!("{ms}ms")).clicked() {
+                                        self.live_poll_interval_ms = ms;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+
+                            // Status Job Selection Bar
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Status Job:").strong().size(12.0).color(Color32::WHITE));
+
+                                let mut candidate_status_jobs: Vec<String> = Vec::new();
+                                if let Some(ref dis) = self.disassembled_ipo {
+                                    for j in &dis.referenced_jobs {
+                                        if j.to_uppercase().contains("STATUS") && !candidate_status_jobs.contains(j) {
+                                            candidate_status_jobs.push(j.clone());
+                                        }
+                                    }
+                                }
+                                for fallback_job in [
+                                    "STATUS_LESEN",
+                                    "STATUS_ANALOG",
+                                    "STATUS_DIGITAL",
+                                    "STATUS_IO",
+                                    "STATUS_IO_LESEN",
+                                    "STATUS_MESSWERTBLOCK_1",
+                                    "STATUS_MOTORDREHZAHL",
+                                    "STATUS_GETRIEBE",
+                                    "STATUS_KOMBI",
+                                ] {
+                                    let s = fallback_job.to_string();
+                                    if !candidate_status_jobs.contains(&s) {
+                                        candidate_status_jobs.push(s);
+                                    }
+                                }
+
+                                egui::ComboBox::from_id_salt("live_status_job_picker")
+                                    .width(200.0)
+                                    .selected_text(&self.live_status_job)
+                                    .show_ui(ui, |ui| {
+                                        for sj in &candidate_status_jobs {
+                                            ui.selectable_value(&mut self.live_status_job, sj.clone(), sj);
+                                        }
+                                    });
+
+                                ui.add(egui::TextEdit::singleline(&mut self.live_status_job).desired_width(140.0));
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.results_filter_text)
+                                            .hint_text("🔍 Filter telemetry keys..."),
                                     );
                                 });
-                                ui.add(
-                                    ProgressBar::new((val / max_v).clamp(0.0, 1.0))
-                                        .fill(col)
-                                        .desired_height(16.0),
-                                );
-                                ui.add_space(6.0);
-                            }
-                        }
+                            });
+                            ui.add_space(8.0);
 
-                        // Recent raw telemetry values card
-                        if let Some(ref resp) = self.last_response {
-                            if !resp.fields.is_empty() {
-                                ui.add_space(10.0);
-                                fluent_card(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("📊 Live Diagnostics Telemetry Stream — {} :: {}", resp.sgbd, resp.job)).strong().size(14.0));
-                                        status_badge(ui, &resp.status, if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER });
-                                        ui.label(RichText::new(format!("{} ms", resp.duration_ms)).color(COLOR_TEXT_MUTED).size(12.0));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            status_badge(ui, &format!("{} fields returned", resp.fields.len()), COLOR_ACCENT);
-                                        });
+                            // High-Visibility Telemetry Output Table
+                            if let Some(ref resp) = self.last_response {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("📊 Telemetry Stream: {} :: {}", resp.sgbd, resp.job))
+                                            .size(13.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    );
+                                    status_badge(
+                                        ui,
+                                        &resp.status,
+                                        if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER },
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{} ms • {} fields", resp.duration_ms, resp.fields.len()))
+                                            .size(11.5)
+                                            .color(COLOR_TEXT_MUTED),
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                let filter_query = self.results_filter_text.to_uppercase();
+
+                                ScrollArea::vertical()
+                                    .id_salt("inpa_live_telemetry_scroll")
+                                    .max_height(420.0)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("inpa_live_telemetry_grid")
+                                            .striped(true)
+                                            .num_columns(5)
+                                            .min_col_width(90.0)
+                                            .spacing([14.0, 6.0])
+                                            .show(ui, |ui| {
+                                                ui.strong("Set #");
+                                                ui.strong("Result Key");
+                                                ui.strong("English Function / Description");
+                                                ui.strong("Live Value");
+                                                ui.strong("Unit");
+                                                ui.end_row();
+
+                                                for f in &resp.fields {
+                                                    if !filter_query.is_empty() {
+                                                        let matches = f.name.to_uppercase().contains(&filter_query)
+                                                            || f.english_label.to_uppercase().contains(&filter_query)
+                                                            || f.value.to_uppercase().contains(&filter_query);
+                                                        if !matches {
+                                                            continue;
+                                                        }
+                                                    }
+
+                                                    ui.label(RichText::new(format!("{}.{}", f.set_index, f.field_index)).color(COLOR_TEXT_MUTED).size(11.5));
+                                                    ui.label(
+                                                        RichText::new(&f.name)
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(12.5)
+                                                            .color(COLOR_ACCENT_HOVER),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&f.english_label)
+                                                            .size(12.0)
+                                                            .color(COLOR_TEXT_SECONDARY),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&f.value)
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(13.5)
+                                                            .color(Color32::WHITE),
+                                                    );
+                                                    ui.label(RichText::new(&f.unit).size(12.0).color(COLOR_TEXT_MUTED));
+                                                    ui.end_row();
+                                                }
+                                            });
                                     });
-                                    ui.add_space(6.0);
-                                    ScrollArea::vertical()
-                                        .id_salt("live_gauges_stream_fields")
-                                        .max_height(340.0)
-                                        .show(ui, |ui| {
-                                            for f in &resp.fields {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(RichText::new(&f.name).monospace().strong().color(COLOR_ACCENT_HOVER).size(12.0));
-                                                    ui.label(RichText::new(&f.english_label).color(COLOR_TEXT_SECONDARY).size(11.5));
-                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        ui.label(RichText::new(format!("{} {}", f.value, if f.unit == "-" { "" } else { &f.unit })).strong().monospace().color(Color32::WHITE).size(13.0));
-                                                    });
-                                                });
-                                                ui.separator();
-                                            }
-                                        });
+                            } else {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(30.0);
+                                    ui.label(
+                                        RichText::new("Click '▶ Start Live Stream' or '🔄 Single Poll' to read real-time telemetry from this module.")
+                                            .size(13.0)
+                                            .color(COLOR_TEXT_MUTED),
+                                    );
                                 });
                             }
                         }
-                    }
-                    InpaSubTab::ScriptInspector => {
-                        if let Some(ref dis) = self.disassembled_ipo {
+
+                        InpaSubTab::ScriptInspector => {
+                            if let Some(ref dis) = self.disassembled_ipo {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Extracted EDIABAS Jobs ({}) — Click to Run:",
+                                        dis.referenced_jobs.len()
+                                    ))
+                                    .strong(),
+                                );
+                                ScrollArea::vertical()
+                                    .id_salt("ipo_inspector_jobs")
+                                    .max_height(140.0)
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for j in &dis.referenced_jobs {
+                                                if ui.small_button(format!("▶ {j}")).clicked() {
+                                                    job_to_run = Some(j.clone());
+                                                }
+                                            }
+                                        });
+                                    });
+                            }
+                            if let Some(ref dis) = self.disassembled_ipo {
+                                if !dis.screen_labels.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "🌐 Translated Screen Labels & Gauge Strings ({}, Target: {}):",
+                                            dis.screen_labels.len(),
+                                            self.inpa_language.display_name()
+                                        ))
+                                        .strong(),
+                                    );
+                                    ScrollArea::vertical()
+                                        .id_salt("ipo_screen_labels_scroll")
+                                        .max_height(140.0)
+                                        .show(ui, |ui| {
+                                            egui::Grid::new("ipo_screen_labels_grid")
+                                                .striped(true)
+                                                .num_columns(2)
+                                                .show(ui, |ui| {
+                                                    for (de, _en) in &dis.screen_labels {
+                                                        ui.label(RichText::new(de).size(11.5).color(COLOR_TEXT_MUTED));
+                                                        let tr = ipo_engine::translate_inpa_term(de, self.inpa_language);
+                                                        ui.label(RichText::new(tr).size(11.5).color(Color32::WHITE));
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                        });
+                                }
+                            }
+                            ui.add_space(8.0);
                             ui.label(
-                                RichText::new(format!(
-                                    "Extracted EDIABAS Jobs ({}) — Click to Run:",
-                                    dis.referenced_jobs.len()
-                                ))
-                                .strong(),
+                                RichText::new(format!("INPA .IPS Source ({})", self.ips_source_path))
+                                    .strong(),
                             );
                             ScrollArea::vertical()
-                                .id_salt("ipo_inspector_jobs")
-                                .max_height(120.0)
+                                .id_salt("ips_src_scroll")
+                                .max_height(200.0)
                                 .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for j in &dis.referenced_jobs {
-                                            if ui.small_button(format!("▶ {j}")).clicked() {
-                                                job_to_run = Some(j.clone());
-                                            }
-                                        }
-                                    });
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.ips_source_code)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(8),
+                                    );
                                 });
                         }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!("INPA .IPS Source ({})", self.ips_source_path))
-                                .strong(),
-                        );
-                        ScrollArea::vertical()
-                            .id_salt("ips_src_scroll")
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.ips_source_code)
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(7),
-                                );
-                            });
                     }
-                }
 
-                if let Some(job) = job_to_run {
-                    let args = self.inpa_custom_args.clone();
-                    self.dispatch_job(&target_sgbd, &job, &args);
-                }
+                    if let Some(job) = job_to_run {
+                        let args = self.inpa_custom_args.clone();
+                        self.dispatch_job(&target_sgbd, &job, &args);
+                    }
+                });
             });
         });
     }
@@ -4393,7 +4362,7 @@ impl ApexEdiabasStudioApp {
 
         match self.tool32_sub_tab {
             Tool32SubTab::PrgJobRunner => {
-                // Top Row: 6 Friendly Quick Preset Buttons
+                // Top Row: Quick Presets Bar
                 fluent_card(ui, |ui| {
                     let active_sgbd = self
                         .prg_files
@@ -4423,198 +4392,259 @@ impl ApexEdiabasStudioApp {
                 });
                 ui.add_space(8.0);
 
-                ui.columns(2, |cols| {
-                    fluent_card(&mut cols[0], |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "📦 SGBD .PRG / .GRP Files ({})",
-                                    self.prg_files.len()
-                                ))
-                                .strong()
-                                .color(Color32::WHITE),
-                            );
-                            ui.text_edit_singleline(&mut self.prg_search);
-                        });
-                        ui.add_space(4.0);
+                // 3-Column Modern Master-Detail Layout: Left (220px SGBD), Middle (240px Jobs), Right (Dominant Output Canvas)
+                let total_w = ui.available_width();
+                let col1_w = 220.0_f32;
+                let col2_w = 240.0_f32;
+                let col3_w = (total_w - col1_w - col2_w - 24.0).max(400.0);
 
-                        let pq = self.prg_search.to_uppercase();
-                        let mut new_prg_idx: Option<usize> = None;
-
-                        ScrollArea::vertical()
-                            .id_salt("tool32_prg_list")
-                            .max_height(350.0)
-                            .show(ui, |ui| {
-                                for (idx, p) in self.prg_files.iter().enumerate() {
-                                    if !pq.is_empty() && !p.file_name.to_uppercase().contains(&pq) {
-                                        continue;
-                                    }
-                                    let label = format!(
-                                        "{} ({:.1} KB){}",
-                                        p.file_name,
-                                        p.size_bytes as f64 / 1024.0,
-                                        if p.is_group { " [GRP]" } else { "" }
-                                    );
-                                    if ui
-                                        .selectable_label(self.selected_prg_idx == idx, label)
-                                        .clicked()
-                                    {
-                                        new_prg_idx = Some(idx);
-                                    }
+                ui.horizontal_top(|ui| {
+                    // Column 1: SGBD .PRG / .GRP File Selector (220px)
+                    ui.allocate_ui(egui::vec2(col1_w, ui.available_height()), |ui| {
+                        fluent_card(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("📦 SGBD Files ({})", self.prg_files.len()))
+                                        .strong()
+                                        .size(13.0)
+                                        .color(Color32::WHITE),
+                                );
+                            });
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                ui.label("🔍");
+                                ui.text_edit_singleline(&mut self.prg_search);
+                                if !self.prg_search.is_empty() && ui.small_button("✖").clicked() {
+                                    self.prg_search.clear();
                                 }
                             });
+                            ui.add_space(4.0);
 
-                        if let Some(idx) = new_prg_idx {
-                            self.selected_prg_idx = idx;
-                            if let Some(summary) = self.prg_files.get(idx) {
-                                let dis = disassemble_prg_binary(summary);
-                                if let Some(first_job) = dis.jobs.first() {
-                                    self.selected_job_name = first_job.clone();
-                                }
-                                self.disassembled_prg = Some(dis);
-                            }
-                        }
-                    });
+                            let pq = self.prg_search.to_uppercase();
+                            let mut new_prg_idx: Option<usize> = None;
 
-                    fluent_card(&mut cols[1], |ui| {
-                        let Some(ref dis) = self.disassembled_prg.clone() else {
-                            return;
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{} — {}", dis.file_name, dis.ecu_title))
-                                    .size(14.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            status_badge(ui, &format!("Rev {}", dis.revision), COLOR_SUCCESS);
-                        });
-                        ui.add_space(6.0);
-
-                        ui.horizontal(|ui| {
-                            ui.label("Args:");
-                            ui.text_edit_singleline(&mut self.tool32_job_args);
-                            if ui.button(RichText::new("▶ Run (F5)").strong()).clicked() {
-                                let sgbd = dis.file_name.clone();
-                                let job = self.selected_job_name.clone();
-                                let args = self.tool32_job_args.clone();
-                                self.dispatch_job(&sgbd, &job, &args);
-                            }
-                            ui.checkbox(&mut self.cyclic_polling, "🔄 Cyclic");
-                        });
-
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "All Extracted Jobs in {} ({}):",
-                                dis.file_name,
-                                dis.jobs.len()
-                            ))
-                            .size(12.0)
-                            .strong()
-                            .color(COLOR_ACCENT_HOVER),
-                        );
-
-                        let mut clicked_job: Option<String> = None;
-                        ScrollArea::vertical()
-                            .id_salt("tool32_jobs_scroll")
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for j in &dis.jobs {
-                                        let is_sel = &self.selected_job_name == j;
-                                        if ui.selectable_label(is_sel, j).clicked() {
-                                            clicked_job = Some(j.clone());
+                            ScrollArea::vertical()
+                                .id_salt("tool32_prg_list_v2")
+                                .max_height(540.0)
+                                .show(ui, |ui| {
+                                    for (idx, p) in self.prg_files.iter().enumerate() {
+                                        if !pq.is_empty() && !p.file_name.to_uppercase().contains(&pq) {
+                                            continue;
+                                        }
+                                        let is_sel = self.selected_prg_idx == idx;
+                                        let label = format!(
+                                            "{}{}",
+                                            p.file_name,
+                                            if p.is_group { " [GRP]" } else { "" }
+                                        );
+                                        if ui.selectable_label(is_sel, label).clicked() {
+                                            new_prg_idx = Some(idx);
                                         }
                                     }
                                 });
-                            });
 
-                        if let Some(j) = clicked_job {
-                            self.selected_job_name = j.clone();
-                            let sgbd = dis.file_name.clone();
-                            let args = self.tool32_job_args.clone();
-                            self.dispatch_job(&sgbd, &j, &args);
-                        }
-                    });
-                });
-
-                // Prominent Inline Output Window for Tool32
-                if let Some(ref resp) = self.last_response {
-                    ui.add_space(10.0);
-                    fluent_card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "📊 Output: {} :: {} (Args: '{}')",
-                                    resp.sgbd, resp.job, resp.args
-                                ))
-                                .size(14.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                            );
-                            status_badge(
-                                ui,
-                                &resp.status,
-                                if resp.status == "OKAY" {
-                                    COLOR_SUCCESS
-                                } else {
-                                    COLOR_DANGER
-                                },
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "Duration: {} ms • Total Fields: {}",
-                                    resp.duration_ms,
-                                    resp.fields.len()
-                                ))
-                                .size(11.5)
-                                .color(COLOR_TEXT_MUTED),
-                            );
+                            if let Some(idx) = new_prg_idx {
+                                self.selected_prg_idx = idx;
+                                if let Some(summary) = self.prg_files.get(idx) {
+                                    let dis = disassemble_prg_binary(summary);
+                                    if let Some(first_job) = dis.jobs.first() {
+                                        self.selected_job_name = first_job.clone();
+                                    }
+                                    self.disassembled_prg = Some(dis);
+                                }
+                            }
                         });
-                        ui.add_space(6.0);
-                        ScrollArea::vertical()
-                            .id_salt("tool32_inline_results_scroll")
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                egui::Grid::new("tool32_inline_result_grid")
-                                    .striped(true)
-                                    .num_columns(5)
-                                    .min_col_width(90.0)
-                                    .spacing([12.0, 5.0])
-                                    .show(ui, |ui| {
-                                        ui.strong("Set #");
-                                        ui.strong("Result Key");
-                                        ui.strong("English Description");
-                                        ui.strong("Value");
-                                        ui.strong("Unit");
-                                        ui.end_row();
+                    });
 
-                                        for f in &resp.fields {
-                                            ui.label(format!("{}.{}", f.set_index, f.field_index));
-                                            ui.label(
-                                                RichText::new(&f.name)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(COLOR_ACCENT_HOVER),
-                                            );
-                                            ui.label(
-                                                RichText::new(&f.english_label)
-                                                    .color(COLOR_TEXT_SECONDARY),
-                                            );
-                                            ui.label(
-                                                RichText::new(&f.value)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            );
-                                            ui.label(&f.unit);
-                                            ui.end_row();
+                    ui.add_space(8.0);
+
+                    // Column 2: Available Jobs for Selected PRG (240px)
+                    ui.allocate_ui(egui::vec2(col2_w, ui.available_height()), |ui| {
+                        fluent_card(ui, |ui| {
+                            let (active_prg, job_count) = if let Some(ref dis) = self.disassembled_prg {
+                                (dis.file_name.clone(), dis.jobs.len())
+                            } else {
+                                ("No SGBD Selected".to_string(), 0)
+                            };
+
+                            ui.label(
+                                RichText::new(format!("⚡ Jobs ({job_count})"))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.label(RichText::new(&active_prg).size(11.0).color(COLOR_ACCENT));
+                            ui.add_space(4.0);
+
+                            let mut clicked_job: Option<String> = None;
+                            if let Some(ref dis) = self.disassembled_prg {
+                                ScrollArea::vertical()
+                                    .id_salt("tool32_jobs_scroll_v2")
+                                    .max_height(540.0)
+                                    .show(ui, |ui| {
+                                        for j in &dis.jobs {
+                                            let is_sel = &self.selected_job_name == j;
+                                            if ui.selectable_label(is_sel, j).clicked() {
+                                                clicked_job = Some(j.clone());
+                                            }
                                         }
                                     });
-                            });
+                            }
+
+                            if let Some(j) = clicked_job {
+                                self.selected_job_name = j.clone();
+                                if let Some(ref dis) = self.disassembled_prg {
+                                    let sgbd = dis.file_name.clone();
+                                    let args = self.tool32_job_args.clone();
+                                    self.dispatch_job(&sgbd, &j, &args);
+                                }
+                            }
+                        });
                     });
-                }
+
+                    ui.add_space(8.0);
+
+                    // Column 3: Dominant Execution & Output Inspector Canvas (Remaining Width: 55%+)
+                    ui.allocate_ui(egui::vec2(col3_w, ui.available_height()), |ui| {
+                        fluent_card(ui, |ui| {
+                            let (sgbd_name, ecu_title, revision) = if let Some(ref dis) = self.disassembled_prg {
+                                (dis.file_name.clone(), dis.ecu_title.clone(), dis.revision.clone())
+                            } else {
+                                ("DME.PRG".into(), "Engine Electronics".into(), "1.0".into())
+                            };
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{sgbd_name} — {ecu_title}"))
+                                        .size(15.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                );
+                                status_badge(ui, &format!("Rev {revision}"), COLOR_SUCCESS);
+                            });
+                            ui.add_space(6.0);
+
+                            // Execution Bar
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Job:").strong().color(Color32::WHITE));
+                                ui.label(RichText::new(&self.selected_job_name).strong().color(COLOR_ACCENT_HOVER));
+                                ui.add_space(8.0);
+                                ui.label("Args:");
+                                ui.add(egui::TextEdit::singleline(&mut self.tool32_job_args).desired_width(120.0));
+
+                                if ui.button(RichText::new("▶ Run Job (F5)").strong()).clicked() {
+                                    let job = self.selected_job_name.clone();
+                                    let args = self.tool32_job_args.clone();
+                                    self.dispatch_job(&sgbd_name, &job, &args);
+                                }
+                                ui.checkbox(&mut self.cyclic_polling, "🔄 Cyclic");
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("📄 JSON").clicked() {
+                                        self.export_last_response_json();
+                                    }
+                                    if ui.small_button("💾 CSV").clicked() {
+                                        self.export_last_response_csv();
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+
+                            // Prominent Output Results Table
+                            if let Some(ref resp) = self.last_response {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("📊 Output: {} :: {}", resp.sgbd, resp.job))
+                                            .size(13.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    );
+                                    status_badge(
+                                        ui,
+                                        &resp.status,
+                                        if resp.status == "OKAY" { COLOR_SUCCESS } else { COLOR_DANGER },
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{} ms • {} fields", resp.duration_ms, resp.fields.len()))
+                                            .size(11.5)
+                                            .color(COLOR_TEXT_MUTED),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.results_filter_text)
+                                                .hint_text("🔍 Filter results..."),
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+
+                                let filter_q = self.results_filter_text.to_uppercase();
+
+                                ScrollArea::vertical()
+                                    .id_salt("tool32_output_prominent_scroll")
+                                    .max_height(450.0)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("tool32_prominent_result_grid")
+                                            .striped(true)
+                                            .num_columns(5)
+                                            .min_col_width(85.0)
+                                            .spacing([14.0, 6.0])
+                                            .show(ui, |ui| {
+                                                ui.strong("Set #");
+                                                ui.strong("Result Key");
+                                                ui.strong("English Description");
+                                                ui.strong("Value");
+                                                ui.strong("Unit");
+                                                ui.end_row();
+
+                                                for f in &resp.fields {
+                                                    if !filter_q.is_empty() {
+                                                        let matches = f.name.to_uppercase().contains(&filter_q)
+                                                            || f.english_label.to_uppercase().contains(&filter_q)
+                                                            || f.value.to_uppercase().contains(&filter_q);
+                                                        if !matches {
+                                                            continue;
+                                                        }
+                                                    }
+
+                                                    ui.label(RichText::new(format!("{}.{}", f.set_index, f.field_index)).color(COLOR_TEXT_MUTED).size(11.5));
+                                                    ui.label(
+                                                        RichText::new(&f.name)
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(12.5)
+                                                            .color(COLOR_ACCENT_HOVER),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&f.english_label)
+                                                            .size(12.0)
+                                                            .color(COLOR_TEXT_SECONDARY),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&f.value)
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(13.0)
+                                                            .color(Color32::WHITE),
+                                                    );
+                                                    ui.label(RichText::new(&f.unit).size(12.0).color(COLOR_TEXT_MUTED));
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+                            } else {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(40.0);
+                                    ui.label(
+                                        RichText::new("Select any ECU job in the middle column or click '▶ Run Job (F5)'")
+                                            .size(13.0)
+                                            .color(COLOR_TEXT_MUTED),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                });
             }
             Tool32SubTab::FactoryBinaries => {
                 fluent_card(ui, |ui| {

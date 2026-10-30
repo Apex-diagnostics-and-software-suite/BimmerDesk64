@@ -15,6 +15,8 @@ pub struct BimmerDeskPaths {
     pub inpa64_dir: String,
     pub ncsexper_dir: String,
     pub nfs_winkfp_dir: String,
+    #[serde(default)]
+    pub ista_dir: String,
     pub folders_confirmed: bool,
 }
 
@@ -22,6 +24,7 @@ pub struct BimmerDeskPaths {
 pub struct FolderCheckStatus {
     pub label: &'static str,
     pub expected_hint: &'static str,
+    #[allow(dead_code)]
     pub path: String,
     pub exists: bool,
     pub valid_contents: bool,
@@ -63,6 +66,18 @@ impl BimmerDeskPaths {
             &[r"C:\EC-APPS\NFS", r"C:\NFS", r"D:\EC-APPS\NFS"],
             r"C:\EC-APPS\NFS",
         );
+        let ista_dir = first_existing_dir(
+            &[
+                r"C:\Program Files\BMW\ISPI\TRIC\ISTA",
+                r"C:\Program Files (x86)\BMW\ISPI\TRIC\ISTA",
+                r"C:\Rheingold",
+                r"D:\Rheingold",
+                r"C:\EC-APPS\Rheingold",
+                r"C:\EC-APPS\ISTA",
+                r"D:\ISTA",
+            ],
+            "",
+        );
 
         Self {
             install_dir: r"C:\EC-APPS\Utils\BimmerDesk64".to_string(),
@@ -71,6 +86,7 @@ impl BimmerDeskPaths {
             inpa64_dir,
             ncsexper_dir,
             nfs_winkfp_dir,
+            ista_dir,
             folders_confirmed: false,
         }
     }
@@ -135,6 +151,7 @@ impl BimmerDeskPaths {
     }
 
     /// Returns a snapshot of the active global `BimmerDeskPaths`.
+    #[allow(dead_code)]
     pub fn global() -> BimmerDeskPaths {
         let lock = GLOBAL_PATHS.get_or_init(|| RwLock::new(Self::load_or_detect()));
         lock.read().map(|g| g.clone()).unwrap_or_default()
@@ -151,7 +168,17 @@ impl BimmerDeskPaths {
     }
 
     /// Validates all 5 BMW factory folders and returns detailed diagnostic statuses.
-    pub fn inspect_all_folders(&self) -> [FolderCheckStatus; 5] {
+    #[allow(dead_code)]
+    pub fn is_ista_installed(&self) -> bool {
+        if self.ista_dir.trim().is_empty() {
+            return false;
+        }
+        let p = Path::new(&self.ista_dir);
+        p.exists() && (p.join("Ecu").exists() || p.join("TesterGUI").exists())
+    }
+
+    /// Validates all 6 BMW factory & ISTA diagnostic folders and returns detailed diagnostic statuses.
+    pub fn inspect_all_folders(&self) -> [FolderCheckStatus; 6] {
         [
             check_folder(
                 "1. EDIABAS 64-Bit Runtime",
@@ -183,6 +210,12 @@ impl BimmerDeskPaths {
                 &self.nfs_winkfp_dir,
                 &[r"DATA", r"SGDAT"],
             ),
+            check_folder(
+                "6. ISTA Diagnostics & Knowledge Database",
+                r"Optional: Ecu\*.PRG, EcuFunctions & TesterGUI",
+                &self.ista_dir,
+                &[r"Ecu", r"TesterGUI"],
+            ),
         ]
     }
 }
@@ -202,6 +235,21 @@ fn check_folder(
     dir: &str,
     sub_markers: &[&str],
 ) -> FolderCheckStatus {
+    if dir.trim().is_empty() {
+        return FolderCheckStatus {
+            label,
+            expected_hint,
+            path: String::new(),
+            exists: false,
+            valid_contents: false,
+            detail_note: if label.contains("ISTA") {
+                "Optional: Not installed (using standalone EDIABAS/INPA fallback)".into()
+            } else {
+                "Folder not configured (Simulation fallback will be used)".into()
+            },
+        };
+    }
+
     let base = Path::new(dir);
     let exists = base.exists() && base.is_dir();
     if !exists {
@@ -211,7 +259,11 @@ fn check_folder(
             path: dir.to_string(),
             exists: false,
             valid_contents: false,
-            detail_note: "Folder not found on disk (Simulation fallback will be used)".into(),
+            detail_note: if label.contains("ISTA") {
+                "Optional: Not installed (using standalone EDIABAS/INPA fallback)".into()
+            } else {
+                "Folder not found on disk (Simulation fallback will be used)".into()
+            },
         };
     }
 
@@ -247,7 +299,7 @@ mod tests {
     fn test_auto_detect_and_inspect_folders() {
         let paths = BimmerDeskPaths::auto_detect();
         let statuses = paths.inspect_all_folders();
-        assert_eq!(statuses.len(), 5);
+        assert_eq!(statuses.len(), 6);
         assert!(!paths.ediabas_dir.is_empty());
     }
 }

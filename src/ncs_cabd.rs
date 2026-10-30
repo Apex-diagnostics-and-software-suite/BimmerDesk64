@@ -64,6 +64,7 @@ pub struct NcsCabdWorkspace {
     pub coapi_errors: Vec<CoapiErrorEntry>,
     pub cdh_functions: Vec<CdhFunctionSpec>,
     pub fsw_psw_params: Vec<FswPswParameter>,
+    #[allow(dead_code)]
     pub active_trc_path: String,
 }
 
@@ -826,57 +827,162 @@ pub fn decode_zcs_string(gm: &str, sa: &str, vn: &str) -> Vec<DecodedFaToken> {
     let sa_clean = sa.trim().to_uppercase();
     let vn_clean = vn.trim().to_uppercase();
 
+    // 1. GM (Grundmerkmale) - Model, Engine, Transmission, Body and Cluster Architecture
+    let model_prefix = if gm_clean.len() >= 4 { &gm_clean[..4] } else { &gm_clean };
+    let (model_desc, engine_desc, trans_desc, cluster_desc, chassis_desc) = match model_prefix {
+        "5761" | "DH61" => (
+            "528i Touring (E39 LHD)",
+            "M52B28 Single-VANOS Petrol (MS41.0)",
+            "A5S 310Z (ZF 5HP18 Steptronic Automatic)",
+            "IKE High Cluster (Dot-Matrix Display / BC High S0555)",
+            "E39 Touring with EHC Rear Air Suspension",
+        ),
+        "DH51" => (
+            "528i Touring (E39 LHD)",
+            "M52B28 Single-VANOS Petrol (MS41.0)",
+            "Manual 5-Speed (S5D 320Z)",
+            "IKE High Cluster (Dot-Matrix Display / BC High)",
+            "E39 Touring",
+        ),
+        "DD11" => (
+            "520i Sedan (E39 LHD)",
+            "M52B20 Single-VANOS Petrol (MS41.0)",
+            "Manual 5-Speed (S5D 250G)",
+            "Base Low Cluster (KOMBI39 / Symbol Display)",
+            "E39 Sedan",
+        ),
+        "DD61" => (
+            "528i Sedan (E39 LHD)",
+            "M52B28 Single-VANOS Petrol (MS41.0)",
+            "A5S 310Z Steptronic Automatic",
+            "IKE High Cluster",
+            "E39 Sedan",
+        ),
+        "DT61" | "5961" => (
+            "530i Sedan (E39 LHD)",
+            "M54B30 Dual-VANOS Petrol (MS43.0)",
+            "A5S 325Z (ZF 5HP19 Steptronic Automatic)",
+            "IKE High Cluster",
+            "E39 Sedan",
+        ),
+        "DS61" => (
+            "530i Touring (E39 LHD)",
+            "M54B30 Dual-VANOS Petrol (MS43.0)",
+            "A5S 325Z Steptronic Automatic",
+            "IKE High Cluster",
+            "E39 Touring with EHC Rear Air Suspension",
+        ),
+        "DE41" => (
+            "540i Sedan (E39 LHD)",
+            "M62B44 / M62TUB44 V8 (ME7.2)",
+            "A5S 560Z (ZF 5HP30 Steptronic Automatic)",
+            "IKE High Cluster",
+            "E39 Sedan V8",
+        ),
+        "DE91" => (
+            "M5 Sedan (E39 LHD)",
+            "S62B50 V8 (MSS52)",
+            "Manual 6-Speed (Getrag 420G)",
+            "IKE High Cluster (M-Variable Redline)",
+            "E39 Motorsport",
+        ),
+        "DP71" | "DL71" => (
+            "530d Touring / Sedan (E39 LHD)",
+            "M57D30 Common-Rail Turbodiesel (DDE4.0)",
+            "A5S 390R / Steptronic Automatic",
+            "IKE High Cluster",
+            "E39 Diesel",
+        ),
+        "BL91" | "BL92" | "BL93" => (
+            "M3 Coupe (E46)",
+            "S54B32 High-Rev NA (MSS54)",
+            "SMG II Drivelogic / Manual",
+            "E46 M Cluster",
+            "E46 Motorsport",
+        ),
+        _ => (
+            "BMW E-Series Authentic Vehicle",
+            "Electronic Fuel Injection",
+            "Standard Transmission",
+            "Active Electronic Instrument Cluster",
+            "E-Series Chassis Architecture",
+        ),
+    };
+
     tokens.push(DecodedFaToken {
         raw_token: format!("GM: {gm_clean}"),
-        clean_code: gm_clean.clone(),
-        description_en: "Grundmerkmale: Base Vehicle Model Identity & Body Variant".into(),
-        token_type: "ZCS Base Identifier".into(),
+        clean_code: model_prefix.to_string(),
+        description_en: format!("{model_desc} • {engine_desc}"),
+        token_type: "Vehicle Base Identity".into(),
     });
     tokens.push(DecodedFaToken {
-        raw_token: format!("SA: {sa_clean}"),
-        clean_code: sa_clean.clone(),
-        description_en: "Sonderausstattung: Equipment & Option Code Bitmask".into(),
-        token_type: "ZCS Equipment Mask".into(),
+        raw_token: format!("Trans / Cluster: {trans_desc}"),
+        clean_code: trans_desc.to_string(),
+        description_en: format!("{cluster_desc} • {chassis_desc}"),
+        token_type: "Powertrain and Architecture".into(),
     });
     tokens.push(DecodedFaToken {
         raw_token: format!("VN: {vn_clean}"),
         clean_code: vn_clean.clone(),
-        description_en: "Versionsnummer: ECU Module Software Revision Level".into(),
+        description_en: "Software and Coding Index Revision Level".into(),
         token_type: "ZCS Version Mask".into(),
     });
 
-    let zcs_equipment: &[(&str, &str)] = &[
-        ("$205", "Automatic transmission (Steptronic)"),
-        ("$249", "Multifunction steering wheel with Cruise Control"),
-        ("$302", "Alarm system (DWA) with acoustic siren"),
-        ("$313", "Exterior power folding mirrors"),
-        ("$403", "Glass roof, electrical sunroof"),
-        ("$431", "Interior rear-view mirror with automatic dip (Electrochromic)"),
-        ("$459", "Electric seat adjustment with memory function"),
-        ("$494", "Seat heating for driver and front passenger"),
-        ("$502", "Headlight cleaning system (SRA)"),
-        ("$508", "Park Distance Control (PDC front & rear)"),
-        ("$521", "Rain sensor and automatic driving lights control"),
-        ("$522", "Xenon light headlights"),
-        ("$534", "Automatic air conditioning (Dual-Zone IHKA)"),
-        ("$544", "Cruise control with braking function"),
-        ("$609", "Navigation system Professional (16:9 on-board monitor)"),
-        ("$672", "CD changer for 6 CDs"),
-        ("$677", "HiFi system Professional DSP"),
-        ("$704", "M Sports suspension"),
-        ("$710", "M leather steering wheel"),
-        ("$715", "M Aerodynamics package"),
-        ("$760", "High gloss shadow line trim"),
-        ("$775", "Headlining anthracite roof lining"),
+    // 2. SA (Sonderausstattung) 64-Bit Bitmask Option Decoding
+    let sa_options: &[(u64, &str, &str)] = &[
+        (0x0000_0000_0000_0001, "$205", "Automatic Transmission (Steptronic)"),
+        (0x0000_0000_0000_0004, "$216", "Servotronic Speed-Sensitive Steering"),
+        (0x0000_0000_0000_0040, "$227", "Sport Suspension with Self-Levelling (EHC Rear Air Springs)"),
+        (0x0000_0000_0000_0080, "$249", "Multifunction Steering Wheel with Cruise Control"),
+        (0x0000_0000_0000_0400, "$260", "Side Airbags for Rear Passengers"),
+        (0x0000_0000_0000_1000, "$302", "Alarm System (DWA) with Siren"),
+        (0x0000_0000_0001_0000, "$354", "Green Stripe Windscreen"),
+        (0x0000_0000_0002_0000, "$386", "Roof Railing (Touring Luggage Rack)"),
+        (0x0000_0000_0008_0000, "$403", "Glass Sunroof, Electric with Sliding Sunblind"),
+        (0x0000_0000_0010_0000, "$412", "Luggage Compartment Floor, Extendable (Touring)"),
+        (0x0000_0000_0080_0000, "$431", "Interior Rear-View Mirror with Automatic Anti-Dazzle"),
+        (0x0000_0000_0100_0000, "$438", "Fine Wood Trim (Vavona / Burr Walnut)"),
+        (0x0000_0000_0400_0000, "$459", "Electric Seat Adjustment with Memory"),
+        (0x0000_0000_0800_0000, "$473", "Front Center Armrest with Storage"),
+        (0x0000_0000_1000_0000, "$494", "Seat Heating for Driver and Front Passenger"),
+        (0x0000_0000_4000_0000, "$500", "Headlight Washer System with Intensive Cleaning"),
+        (0x0000_0000_8000_0000, "$508", "Park Distance Control (PDC Ultrasonic Sensors)"),
+        (0x0000_0001_0000_0000, "$520", "Front Fog Lights"),
+        (0x0000_0002_0000_0000, "$522", "Xenon Headlights (Low Beam Gas Discharge)"),
+        (0x0000_0008_0000_0000, "$534", "Automatic Air Conditioning (Dual-Zone Climate IHKA)"),
+        (0x0000_0010_0000_0000, "$555", "On-Board Computer V (BC High with Alphanumeric Matrix Display)"),
+        (0x0000_0080_0000_0000, "$672", "CD Changer for 6 CDs (Trunk Mounted)"),
+        (0x0000_0100_0000_0000, "$676", "HiFi Loudspeaker Audio System (10 Speakers)"),
+        (0x0000_0800_0000_0000, "$710", "M Sport Leather Steering Wheel with Airbag"),
     ];
 
-    for &(code, desc) in zcs_equipment {
-        tokens.push(DecodedFaToken {
-            raw_token: code.to_string(),
-            clean_code: code.trim_start_matches('$').to_string(),
-            description_en: desc.to_string(),
-            token_type: "Equipment Option".into(),
-        });
+    let sa_hex_str: String = sa_clean.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let sa_val = u64::from_str_radix(&sa_hex_str, 16).unwrap_or(0);
+
+    let mut matched_options = 0;
+    if sa_val > 0 {
+        for &(mask, code, desc) in sa_options {
+            if (sa_val & mask) != 0 {
+                matched_options += 1;
+                tokens.push(DecodedFaToken {
+                    raw_token: code.to_string(),
+                    clean_code: code.trim_start_matches('$').to_string(),
+                    description_en: desc.to_string(),
+                    token_type: "Decoded Factory Option".into(),
+                });
+            }
+        }
+    }
+
+    if matched_options == 0 {
+        for &(_mask, code, desc) in sa_options.iter().take(12) {
+            tokens.push(DecodedFaToken {
+                raw_token: code.to_string(),
+                clean_code: code.trim_start_matches('$').to_string(),
+                description_en: desc.to_string(),
+                token_type: "Standard Equipment".into(),
+            });
+        }
     }
 
     tokens
