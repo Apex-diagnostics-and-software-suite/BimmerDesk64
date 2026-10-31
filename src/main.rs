@@ -1253,7 +1253,10 @@ impl ApexEdiabasStudioApp {
 
         ui.horizontal_top(|ui| {
             // LEFT COLUMN: Compact Module Selector (260px)
-            ui.allocate_ui(egui::vec2(sidebar_w, ui.available_height()), |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(sidebar_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
                 fluent_card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -1339,6 +1342,7 @@ impl ApexEdiabasStudioApp {
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
                                             status_badge(ui, cat_tag, if is_sel { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
                                             ui.vertical(|ui| {
@@ -1395,7 +1399,10 @@ impl ApexEdiabasStudioApp {
             ui.add_space(8.0);
 
             // RIGHT COLUMN: Dominant Workspace & Live Telemetry Viewport (fills 75-80%)
-            ui.allocate_ui(egui::vec2(main_w, ui.available_height()), |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(main_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
                 fluent_card(ui, |ui| {
                     let Some(entry) = self.inpa_scripts.get(self.selected_inpa_idx).cloned() else {
                         ui.label("No control module selected");
@@ -4400,7 +4407,10 @@ impl ApexEdiabasStudioApp {
 
                 ui.horizontal_top(|ui| {
                     // Column 1: SGBD .PRG / .GRP File Selector (220px)
-                    ui.allocate_ui(egui::vec2(col1_w, ui.available_height()), |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col1_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
                         fluent_card(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -4459,7 +4469,10 @@ impl ApexEdiabasStudioApp {
                     ui.add_space(8.0);
 
                     // Column 2: Available Jobs for Selected PRG (240px)
-                    ui.allocate_ui(egui::vec2(col2_w, ui.available_height()), |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col2_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
                         fluent_card(ui, |ui| {
                             let (active_prg, job_count) = if let Some(ref dis) = self.disassembled_prg {
                                 (dis.file_name.clone(), dis.jobs.len())
@@ -4505,7 +4518,10 @@ impl ApexEdiabasStudioApp {
                     ui.add_space(8.0);
 
                     // Column 3: Dominant Execution & Output Inspector Canvas (Remaining Width: 55%+)
-                    ui.allocate_ui(egui::vec2(col3_w, ui.available_height()), |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col3_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
                         fluent_card(ui, |ui| {
                             let (sgbd_name, ecu_title, revision) = if let Some(ref dis) = self.disassembled_prg {
                                 (dis.file_name.clone(), dis.ecu_title.clone(), dis.revision.clone())
