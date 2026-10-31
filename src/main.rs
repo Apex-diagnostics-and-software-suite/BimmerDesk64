@@ -993,7 +993,7 @@ impl eframe::App for ApexEdiabasStudioApp {
 
         // Main Central Canvas — Spacious, Focused, One View at a Time
         egui::CentralPanel::default().show(ctx, |ui| {
-            ScrollArea::vertical()
+            ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.active_tab {
                     StudioTab::Home => self.render_home_tab(ui),
@@ -1024,13 +1024,14 @@ impl ApexEdiabasStudioApp {
 
         // Step 1: Visual Chassis Bar
         fluent_card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("🚗 Step 1: Select Your BMW Chassis Series")
                         .size(14.5)
                         .strong()
                         .color(Color32::WHITE),
                 );
+                ui.add_space(4.0);
                 status_badge(
                     ui,
                     &format!("Active Filter: {}", self.global_chassis_filter),
@@ -1070,152 +1071,169 @@ impl ApexEdiabasStudioApp {
 
         ui.add_space(14.0);
 
-        // Step 2: 4 Big, Spacious Workshop Task Cards (2x2 Grid)
-        ui.columns(2, |cols| {
-            fluent_card(&mut cols[0], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("🩺 1. Diagnose & Live Gauges (INPA / INPA64)")
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    status_badge(
-                        ui,
-                        &format!("{} Modules", self.inpa_scripts.len()),
-                        COLOR_SUCCESS,
-                    );
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Read & clear fault codes (FS_LESEN / FS_LOESCHEN), watch live engine & battery gauges, and test components using official INPA & INPA64 scripts.",
-                    )
-                    .size(12.5)
-                    .color(COLOR_TEXT_SECONDARY),
-                );
-                ui.add_space(10.0);
-                if ui
-                    .button(
-                        RichText::new("🩺 Open INPA Diagnostics & Gauges ➔")
-                            .size(13.0)
-                            .strong(),
-                    )
-                    .clicked()
-                {
-                    self.active_tab = StudioTab::InpaIpoStudio;
-                }
-            });
+        // Step 2: 4 Big, Spacious Responsive Workshop Task Cards
+        let avail_w = ui.available_width().max(320.0);
+        let num_cols = if avail_w >= 1040.0 { 2 } else { 1 };
+        let spacing = 12.0;
+        let card_w = if num_cols == 2 {
+            ((avail_w - spacing) / 2.0).floor().max(300.0)
+        } else {
+            avail_w
+        };
 
-            fluent_card(&mut cols[1], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("🔑 2. Customize Features & Retrofits (NCS Expert)")
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    status_badge(
-                        ui,
-                        &format!("{} FA Codes", self.ncs_workspace.fa_dictionary.len()),
-                        COLOR_ACCENT,
-                    );
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Toggle comfort coding features (aktiv / nicht_aktiv) in WORK\\FSW_PSW.TRC with plain-English titles, save to FSW_PSW.MAN, and decode Vehicle Order (FA) options.",
-                    )
-                    .size(12.5)
-                    .color(COLOR_TEXT_SECONDARY),
-                );
-                ui.add_space(10.0);
-                if ui
-                    .button(
-                        RichText::new("🔑 Open NCS Feature Coder & FA Decoder ➔")
-                            .size(13.0)
-                            .strong(),
-                    )
-                    .clicked()
-                {
-                    self.active_tab = StudioTab::NcsCabdStudio;
-                }
-            });
-        });
+        let render_card = |ui: &mut egui::Ui, w: f32, icon_title: &str, badge_text: &str, badge_col: Color32, desc: &str, btn_label: &str| -> bool {
+            let inner_w = (w - 30.0).max(200.0);
+            let mut clicked = false;
+            egui::Frame::NONE
+                .fill(COLOR_CARD_BG)
+                .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(15))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 
-        ui.add_space(12.0);
-
-        ui.columns(2, |cols| {
-            fluent_card(&mut cols[0], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("⚡ 3. ECU Software Updates (WinKFP Comfort Mode)")
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(icon_title)
+                                .size(14.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.add_space(4.0);
+                        status_badge(ui, badge_text, badge_col);
+                    });
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(desc)
+                                .size(12.0)
+                                .color(COLOR_TEXT_SECONDARY),
+                        )
+                        .wrap(),
                     );
-                    status_badge(
-                        ui,
-                        &format!("{} ECU Families", self.winkfp_workspace.families.len()),
-                        COLOR_WARNING,
-                    );
+                    ui.add_space(10.0);
+                    if ui.button(RichText::new(btn_label).size(13.0).strong()).clicked() {
+                        clicked = true;
+                    }
                 });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Enter your module's current 7-digit ZB part number (or read it from the car) to automatically trace the official BMW .HIS update chain to the newest .0pa/.0da firmware.",
-                    )
-                    .size(12.5)
-                    .color(COLOR_TEXT_SECONDARY),
-                );
-                ui.add_space(10.0);
-                if ui
-                    .button(
-                        RichText::new("⚡ Open WinKFP ZB Update Finder ➔")
-                            .size(13.0)
-                            .strong(),
-                    )
-                    .clicked()
-                {
-                    self.active_tab = StudioTab::WinKfpFlashStudio;
-                }
-            });
+            clicked
+        };
 
-            fluent_card(&mut cols[1], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("🛠 4. Direct ECU Jobs & Factory Tools (Tool32)")
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    status_badge(
-                        ui,
-                        &format!("{} .PRG Files", self.prg_files.len()),
-                        COLOR_ACCENT_HOVER,
-                    );
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Browse all 2,185+ EDIABAS .PRG/.GRP files, disassemble hidden jobs in <5ms, execute 1-click presets, or launch factory tools (winkfpt, NCSEXPER, tool32, INPALOAD).",
-                    )
-                    .size(12.5)
-                    .color(COLOR_TEXT_SECONDARY),
+        let card1_clicked;
+        let card2_clicked;
+        let card3_clicked;
+        let card4_clicked;
+
+        if num_cols == 2 {
+            let mut c1 = false;
+            let mut c2 = false;
+            ui.horizontal(|ui| {
+                c1 = render_card(
+                    ui,
+                    card_w,
+                    "🩺 1. Diagnose & Live Gauges (INPA / INPA64)",
+                    &format!("{} Modules", self.inpa_scripts.len()),
+                    COLOR_SUCCESS,
+                    "Read & clear fault codes (FS_LESEN / FS_LOESCHEN), watch live engine & battery gauges, and test components using official INPA & INPA64 scripts.",
+                    "🩺 Open INPA Diagnostics & Gauges ➔",
                 );
-                ui.add_space(10.0);
-                if ui
-                    .button(
-                        RichText::new("🛠 Open Tool32 & Factory Workbench ➔")
-                            .size(13.0)
-                            .strong(),
-                    )
-                    .clicked()
-                {
-                    self.active_tab = StudioTab::Tool32AndFactory;
-                }
+                ui.add_space(spacing);
+                c2 = render_card(
+                    ui,
+                    card_w,
+                    "🔑 2. Customize Features & Retrofits (NCS Expert)",
+                    &format!("{} FA Codes", self.ncs_workspace.fa_dictionary.len()),
+                    COLOR_ACCENT,
+                    "Toggle comfort coding features (aktiv / nicht_aktiv) in WORK\\FSW_PSW.TRC with plain-English titles, save to FSW_PSW.MAN, and decode Vehicle Order (FA) options.",
+                    "🔑 Open NCS Feature Coder & FA Decoder ➔",
+                );
             });
-        });
+            card1_clicked = c1;
+            card2_clicked = c2;
+
+            ui.add_space(12.0);
+
+            let mut c3 = false;
+            let mut c4 = false;
+            ui.horizontal(|ui| {
+                c3 = render_card(
+                    ui,
+                    card_w,
+                    "⚡ 3. ECU Software Updates (WinKFP Comfort Mode)",
+                    &format!("{} ECU Families", self.winkfp_workspace.families.len()),
+                    COLOR_WARNING,
+                    "Enter your module's current 7-digit ZB part number (or read it from the car) to automatically trace the official BMW .HIS update chain to the newest .0pa/.0da firmware.",
+                    "⚡ Open WinKFP ZB Update Finder ➔",
+                );
+                ui.add_space(spacing);
+                c4 = render_card(
+                    ui,
+                    card_w,
+                    "🛠 4. Direct ECU Jobs & Factory Tools (Tool32)",
+                    &format!("{} .PRG Files", self.prg_files.len()),
+                    COLOR_ACCENT_HOVER,
+                    "Browse all 2,185+ EDIABAS .PRG/.GRP files, disassemble hidden jobs in <5ms, execute 1-click presets, or launch factory tools (winkfpt, NCSEXPER, tool32, INPALOAD).",
+                    "🛠 Open Tool32 & Factory Workbench ➔",
+                );
+            });
+            card3_clicked = c3;
+            card4_clicked = c4;
+        } else {
+            card1_clicked = render_card(
+                ui,
+                card_w,
+                "🩺 1. Diagnose & Live Gauges (INPA / INPA64)",
+                &format!("{} Modules", self.inpa_scripts.len()),
+                COLOR_SUCCESS,
+                "Read & clear fault codes (FS_LESEN / FS_LOESCHEN), watch live engine & battery gauges, and test components using official INPA & INPA64 scripts.",
+                "🩺 Open INPA Diagnostics & Gauges ➔",
+            );
+            ui.add_space(10.0);
+            card2_clicked = render_card(
+                ui,
+                card_w,
+                "🔑 2. Customize Features & Retrofits (NCS Expert)",
+                &format!("{} FA Codes", self.ncs_workspace.fa_dictionary.len()),
+                COLOR_ACCENT,
+                "Toggle comfort coding features (aktiv / nicht_aktiv) in WORK\\FSW_PSW.TRC with plain-English titles, save to FSW_PSW.MAN, and decode Vehicle Order (FA) options.",
+                "🔑 Open NCS Feature Coder & FA Decoder ➔",
+            );
+            ui.add_space(10.0);
+            card3_clicked = render_card(
+                ui,
+                card_w,
+                "⚡ 3. ECU Software Updates (WinKFP Comfort Mode)",
+                &format!("{} ECU Families", self.winkfp_workspace.families.len()),
+                COLOR_WARNING,
+                "Enter your module's current 7-digit ZB part number (or read it from the car) to automatically trace the official BMW .HIS update chain to the newest .0pa/.0da firmware.",
+                "⚡ Open WinKFP ZB Update Finder ➔",
+            );
+            ui.add_space(10.0);
+            card4_clicked = render_card(
+                ui,
+                card_w,
+                "🛠 4. Direct ECU Jobs & Factory Tools (Tool32)",
+                &format!("{} .PRG Files", self.prg_files.len()),
+                COLOR_ACCENT_HOVER,
+                "Browse all 2,185+ EDIABAS .PRG/.GRP files, disassemble hidden jobs in <5ms, execute 1-click presets, or launch factory tools (winkfpt, NCSEXPER, tool32, INPALOAD).",
+                "🛠 Open Tool32 & Factory Workbench ➔",
+            );
+        }
+
+        if card1_clicked {
+            self.active_tab = StudioTab::InpaIpoStudio;
+        }
+        if card2_clicked {
+            self.active_tab = StudioTab::NcsCabdStudio;
+        }
+        if card3_clicked {
+            self.active_tab = StudioTab::WinKfpFlashStudio;
+        }
+        if card4_clicked {
+            self.active_tab = StudioTab::Tool32AndFactory;
+        }
     }
 
     /// Tab 1: Professional Master-Detail INPA Diagnostics with Compact Module Explorer & Dominant Live Telemetry
@@ -1284,7 +1302,7 @@ impl ApexEdiabasStudioApp {
                     let chassis_filter = self.global_chassis_filter.to_uppercase();
                     let mut newly_selected: Option<usize> = None;
 
-                    ScrollArea::vertical()
+                    ScrollArea::both()
                         .id_salt("compact_inpa_module_list")
                         .max_height(580.0)
                         .show(ui, |ui| {
@@ -1561,7 +1579,7 @@ impl ApexEdiabasStudioApp {
                                 });
                                 ui.add_space(4.0);
 
-                                ScrollArea::vertical()
+                                ScrollArea::both()
                                     .id_salt("inpa_inline_summary_v2")
                                     .max_height(280.0)
                                     .show(ui, |ui| {
@@ -1781,7 +1799,7 @@ impl ApexEdiabasStudioApp {
 
                                 let filter_query = self.results_filter_text.to_uppercase();
 
-                                ScrollArea::vertical()
+                                ScrollArea::both()
                                     .id_salt("inpa_live_telemetry_scroll")
                                     .max_height(420.0)
                                     .show(ui, |ui| {
@@ -1854,7 +1872,7 @@ impl ApexEdiabasStudioApp {
                                     ))
                                     .strong(),
                                 );
-                                ScrollArea::vertical()
+                                ScrollArea::both()
                                     .id_salt("ipo_inspector_jobs")
                                     .max_height(140.0)
                                     .show(ui, |ui| {
@@ -1878,7 +1896,7 @@ impl ApexEdiabasStudioApp {
                                         ))
                                         .strong(),
                                     );
-                                    ScrollArea::vertical()
+                                    ScrollArea::both()
                                         .id_salt("ipo_screen_labels_scroll")
                                         .max_height(140.0)
                                         .show(ui, |ui| {
@@ -1901,7 +1919,7 @@ impl ApexEdiabasStudioApp {
                                 RichText::new(format!("INPA .IPS Source ({})", self.ips_source_path))
                                     .strong(),
                             );
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("ips_src_scroll")
                                 .max_height(200.0)
                                 .show(ui, |ui| {
@@ -3594,7 +3612,7 @@ impl ApexEdiabasStudioApp {
                     let q = self.fsw_search.to_lowercase();
                     let only_mod = self.fsw_only_modified;
 
-                    ScrollArea::vertical()
+                    ScrollArea::both()
                         .id_salt("fsw_psw_visual_list")
                         .max_height(420.0)
                         .show(ui, |ui| {
@@ -3624,20 +3642,35 @@ impl ApexEdiabasStudioApp {
                                     .inner_margin(egui::Margin::symmetric(12, 7))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(&param.english_description)
-                                                        .size(13.0)
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                );
-                                                ui.label(
-                                                    RichText::new(&param.fsw_name)
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(COLOR_TEXT_MUTED),
-                                                );
-                                            });
+                                            let row_w = ui.available_width();
+                                            let action_w = 180.0_f32;
+                                            let title_w = (row_w - action_w - 16.0).max(160.0);
+
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(title_w, 0.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.set_max_width(title_w);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&param.english_description)
+                                                                .size(13.0)
+                                                                .strong()
+                                                                .color(Color32::WHITE),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&param.fsw_name)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(COLOR_TEXT_MUTED),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                },
+                                            );
 
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -3779,7 +3812,7 @@ impl ApexEdiabasStudioApp {
                                 .strong()
                                 .color(COLOR_SUCCESS),
                             );
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("decoded_zcs_scroll")
                                 .max_height(350.0)
                                 .show(&mut cols[0], |ui| {
@@ -3807,7 +3840,7 @@ impl ApexEdiabasStudioApp {
                                 ui.text_edit_singleline(&mut self.fa_catalog_search);
                             });
                             let fq = self.fa_catalog_search.to_lowercase();
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("zcs_dict_scroll")
                                 .max_height(350.0)
                                 .show(&mut cols[1], |ui| {
@@ -3870,7 +3903,7 @@ impl ApexEdiabasStudioApp {
                                 .strong()
                                 .color(COLOR_SUCCESS),
                             );
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("decoded_fa_scroll")
                                 .max_height(350.0)
                                 .show(&mut cols[0], |ui| {
@@ -3899,7 +3932,7 @@ impl ApexEdiabasStudioApp {
                             });
                             let fq = self.fa_catalog_search.to_lowercase();
                             let mut add_code: Option<String> = None;
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("fa_dict_scroll")
                                 .max_height(350.0)
                                 .show(&mut cols[1], |ui| {
@@ -3983,7 +4016,7 @@ impl ApexEdiabasStudioApp {
                         ui.text_edit_singleline(&mut self.coapi_search);
                     });
                     let cq = self.coapi_search.to_lowercase();
-                    ScrollArea::vertical()
+                    ScrollArea::both()
                         .id_salt("coapi_err_scroll")
                         .max_height(320.0)
                         .show(ui, |ui| {
@@ -4172,7 +4205,7 @@ impl ApexEdiabasStudioApp {
                         ))
                         .strong(),
                     );
-                    ScrollArea::vertical()
+                    ScrollArea::both()
                         .id_salt("winkfp_his_chain_scroll")
                         .max_height(190.0)
                         .show(ui, |ui| {
@@ -4213,7 +4246,7 @@ impl ApexEdiabasStudioApp {
                         let fq = self.winkfp_family_search.to_uppercase();
                         let mut new_fam_idx: Option<usize> = None;
 
-                        ScrollArea::vertical()
+                        ScrollArea::both()
                             .id_salt("winkfp_fam_scroll")
                             .max_height(360.0)
                             .show(ui, |ui| {
@@ -4300,7 +4333,7 @@ impl ApexEdiabasStudioApp {
                             .strong(),
                         );
                         let mut trace_zb: Option<String> = None;
-                        ScrollArea::vertical()
+                        ScrollArea::both()
                             .id_salt("winkfp_dat_rows")
                             .max_height(240.0)
                             .show(ui, |ui| {
@@ -4433,7 +4466,7 @@ impl ApexEdiabasStudioApp {
                             let pq = self.prg_search.to_uppercase();
                             let mut new_prg_idx: Option<usize> = None;
 
-                            ScrollArea::vertical()
+                            ScrollArea::both()
                                 .id_salt("tool32_prg_list_v2")
                                 .max_height(540.0)
                                 .show(ui, |ui| {
@@ -4491,7 +4524,7 @@ impl ApexEdiabasStudioApp {
 
                             let mut clicked_job: Option<String> = None;
                             if let Some(ref dis) = self.disassembled_prg {
-                                ScrollArea::vertical()
+                                ScrollArea::both()
                                     .id_salt("tool32_jobs_scroll_v2")
                                     .max_height(540.0)
                                     .show(ui, |ui| {
@@ -4596,7 +4629,7 @@ impl ApexEdiabasStudioApp {
 
                                 let filter_q = self.results_filter_text.to_uppercase();
 
-                                ScrollArea::vertical()
+                                ScrollArea::both()
                                     .id_salt("tool32_output_prominent_scroll")
                                     .max_height(450.0)
                                     .show(ui, |ui| {
@@ -4723,7 +4756,7 @@ impl ApexEdiabasStudioApp {
                         }
                     });
                     ui.add_space(6.0);
-                    ScrollArea::vertical()
+                    ScrollArea::both()
                         .id_salt("cli_inspector_out")
                         .max_height(150.0)
                         .show(ui, |ui| {
@@ -4849,7 +4882,7 @@ impl ApexEdiabasStudioApp {
 
                 let filter_query = self.results_filter_text.to_uppercase();
 
-                ScrollArea::vertical()
+                ScrollArea::both()
                     .id_salt("live_result_table_scroll")
                     .max_height(self.results_drawer_height)
                     .show(ui, |ui| {

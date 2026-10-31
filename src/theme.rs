@@ -135,7 +135,11 @@ pub fn fluent_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         .stroke(Stroke::new(1.0_f32, COLOR_CARD_BORDER))
         .corner_radius(CARD_CORNER_RADIUS)
         .inner_margin(egui::Margin::same(15))
-        .show(ui, add_contents);
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            add_contents(ui);
+        });
 }
 
 /// Beginner-friendly Avalonia InfoBar / Stepper Banner that explains in plain English
@@ -153,6 +157,7 @@ pub fn workshop_guide_banner(
         .corner_radius(CARD_CORNER_RADIUS)
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 egui::Frame::NONE
                     .fill(COLOR_ACCENT.gamma_multiply(0.18))
@@ -163,8 +168,9 @@ pub fn workshop_guide_banner(
                     });
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(title).size(14.0).strong().color(Color32::WHITE));
-                    ui.label(RichText::new(plain_summary).size(12.0).color(COLOR_TEXT_SECONDARY));
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    ui.add(egui::Label::new(RichText::new(title).size(14.0).strong().color(Color32::WHITE)).wrap());
+                    ui.add(egui::Label::new(RichText::new(plain_summary).size(12.0).color(COLOR_TEXT_SECONDARY)).wrap());
                     if !steps.is_empty() {
                         ui.add_space(5.0);
                         ui.horizontal_wrapped(|ui| {
@@ -221,22 +227,16 @@ pub fn defined_tab_button(ui: &mut Ui, is_active: bool, text: &str) -> egui::Res
         )
     };
 
-    let frame = egui::Frame::NONE
+    let btn = egui::Button::new(RichText::new(text).color(text_color).strong().size(12.5))
         .fill(bg_color)
         .stroke(border_stroke)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(13, 7));
+        .corner_radius(CornerRadius::same(8));
 
-    let res = frame.show(ui, |ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        ui.label(RichText::new(text).color(text_color).strong().size(12.5))
-    });
-
-    let interact = ui.interact(res.response.rect, res.response.id, egui::Sense::click());
-    if interact.hovered() {
+    let resp = ui.add(btn);
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    interact
+    resp
 }
 
 /// Configures high-quality Windows native typography (`segoeui.ttf`, `seguisym.ttf`, `seguiemj.ttf`).
