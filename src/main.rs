@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-// BimmerDesk 64 v2.0 (Slint Native Edition)
+// BimmerDesk 64 v2.0 • Professional 64-Bit Workshop Desk
 // Professional 64-Bit Workshop Desk for INPA, NCS Expert, WinKFP, and Tool32
 
 mod api64;
@@ -124,7 +124,7 @@ fn populate_module_list(app: &BimmerDeskWindow, chassis: &str) -> (String, Strin
 
 fn main() {
     env_logger::init();
-    println!("Starting BimmerDesk 64 v2.0 (Slint Edition)...");
+    println!("Starting BimmerDesk 64 v2.0 ...");
 
     let app = match BimmerDeskWindow::new() {
         Ok(a) => a,
