@@ -327,32 +327,43 @@ export component BimmerDeskWindow inherits Window {
                 NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
             }
 
-            // Chassis Filter Bar (visible on Home, INPA, and NCS)
-            if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 : Rectangle {
+            // Chassis Filter Bar (visible on all tabs: Home, INPA, NCS, WinKFP, Tool32)
+            if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 3 || root.active-tab == 4 : Rectangle {
                 background: #131926;
                 border-radius: 12px;
                 border-width: 1px;
                 border-color: #283548;
 
                 HorizontalLayout {
-                    padding: 12px;
-                    spacing: 10px;
+                    padding: 10px;
+                    spacing: 8px;
                     Text {
-                        text: "BMW Chassis:";
+                        text: "BMW Series:";
                         font-size: 13px;
                         font-weight: 700;
                         color: #ffffff;
                         vertical-alignment: center;
                     }
                     NavPill { label: "All Series"; is-active: root.active-filter == "All"; clicked => { root.active-filter = "All"; root.filter-changed("All"); } }
-                    NavPill { label: "E36 (3er)"; is-active: root.active-filter == "E36"; clicked => { root.active-filter = "E36"; root.filter-changed("E36"); } }
-                    NavPill { label: "E38 (7er)"; is-active: root.active-filter == "E38"; clicked => { root.active-filter = "E38"; root.filter-changed("E38"); } }
-                    NavPill { label: "E39 (5er)"; is-active: root.active-filter == "E39"; clicked => { root.active-filter = "E39"; root.filter-changed("E39"); } }
-                    NavPill { label: "E46 (3er)"; is-active: root.active-filter == "E46"; clicked => { root.active-filter = "E46"; root.filter-changed("E46"); } }
-                    NavPill { label: "E53 (X5)";  is-active: root.active-filter == "E53"; clicked => { root.active-filter = "E53"; root.filter-changed("E53"); } }
-                    NavPill { label: "E60 (5er)"; is-active: root.active-filter == "E60"; clicked => { root.active-filter = "E60"; root.filter-changed("E60"); } }
-                    NavPill { label: "E90 (3er)"; is-active: root.active-filter == "E90"; clicked => { root.active-filter = "E90"; root.filter-changed("E90"); } }
-                    NavPill { label: "F10 (5er)"; is-active: root.active-filter == "F10"; clicked => { root.active-filter = "F10"; root.filter-changed("F10"); } }
+                    NavPill { label: "E36"; is-active: root.active-filter == "E36"; clicked => { root.active-filter = "E36"; root.filter-changed("E36"); } }
+                    NavPill { label: "E38"; is-active: root.active-filter == "E38"; clicked => { root.active-filter = "E38"; root.filter-changed("E38"); } }
+                    NavPill { label: "E39"; is-active: root.active-filter == "E39"; clicked => { root.active-filter = "E39"; root.filter-changed("E39"); } }
+                    NavPill { label: "E46"; is-active: root.active-filter == "E46"; clicked => { root.active-filter = "E46"; root.filter-changed("E46"); } }
+                    NavPill { label: "E53"; is-active: root.active-filter == "E53"; clicked => { root.active-filter = "E53"; root.filter-changed("E53"); } }
+                    NavPill { label: "E60"; is-active: root.active-filter == "E60"; clicked => { root.active-filter = "E60"; root.filter-changed("E60"); } }
+                    NavPill { label: "E70"; is-active: root.active-filter == "E70"; clicked => { root.active-filter = "E70"; root.filter-changed("E70"); } }
+                    NavPill { label: "E90"; is-active: root.active-filter == "E90"; clicked => { root.active-filter = "E90"; root.filter-changed("E90"); } }
+                    NavPill { label: "F10 (5/6/7)"; is-active: root.active-filter == "F10"; clicked => { root.active-filter = "F10"; root.filter-changed("F10"); } }
+                    NavPill { label: "F30 (1/2/3/4)"; is-active: root.active-filter == "F30"; clicked => { root.active-filter = "F30"; root.filter-changed("F30"); } }
+                    NavPill { label: "F15 (X3/X5/X6)"; is-active: root.active-filter == "F15"; clicked => { root.active-filter = "F15"; root.filter-changed("F15"); } }
+                    
+                    Text {
+                        text: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? "âš¡ ENET/DoIP UDS" : "ðŸ”Œ K+DCAN OBD";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? #10b981 : #3b82f6;
+                        vertical-alignment: center;
+                    }
                 }
             }
 

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 // BimmerDesk 64 v2.0 (Slint Native Edition)
 // Professional 64-Bit Workshop Desk for INPA, NCS Expert, WinKFP, and Tool32
 
@@ -67,32 +68,58 @@ pub fn focus_window_by_title(_keyword: &str) -> bool {
     false
 }
 
-fn map_module_selection_to_sgbd(mod_label: &str) -> (&'static str, &'static str) {
-    if mod_label.starts_with("DME") {
-        ("ms430ds0", "MS430DS0.PRG")
-    } else if mod_label.starts_with("EGS") {
-        ("gs8602", "GS8602.PRG")
-    } else if mod_label.starts_with("ABS") {
-        ("dsc57", "DSC57.PRG")
-    } else if mod_label.starts_with("IKE") {
-        ("kombi39", "KOMBI39.PRG")
-    } else if mod_label.starts_with("IHKA") {
-        ("ihka39", "IHKA39_2.PRG")
-    } else if mod_label.starts_with("LCM") {
-        ("lcm_iii", "LCM_III.PRG")
-    } else if mod_label.starts_with("EWS") {
-        ("ews3", "EWS3.PRG")
-    } else if mod_label.starts_with("AIRBAG") {
-        ("mrs4", "MRS4.PRG")
-    } else if mod_label.starts_with("PDC") {
-        ("pdc", "PDC.PRG")
+fn map_module_selection_to_sgbd(chassis: &str, mod_label: &str) -> (String, String) {
+    let clean = mod_label.split_whitespace().next().unwrap_or("DME").trim_matches(|c: char| !c.is_alphanumeric());
+    let sgbd = ncs_cabd::resolve_module_sgbd(chassis, clean);
+    let sgbd_clean = if sgbd.is_empty() || sgbd == clean.to_lowercase() {
+        if mod_label.starts_with("DME") {
+            "ms430ds0".to_string()
+        } else if mod_label.starts_with("EGS") {
+            "gs8602".to_string()
+        } else if mod_label.starts_with("ABS") {
+            "dsc57".to_string()
+        } else if mod_label.starts_with("IKE") {
+            "kombi39".to_string()
+        } else if mod_label.starts_with("IHKA") {
+            "ihka39".to_string()
+        } else if mod_label.starts_with("LCM") {
+            "lcm_iii".to_string()
+        } else if mod_label.starts_with("EWS") {
+            "ews3".to_string()
+        } else if mod_label.starts_with("AIRBAG") {
+            "mrs4".to_string()
+        } else if mod_label.starts_with("PDC") {
+            "pdc".to_string()
+        } else {
+            "radio".to_string()
+        }
     } else {
-        ("radio", "RADIO.PRG")
-    }
+        sgbd
+    };
+    let prg = format!("{}.PRG", sgbd_clean.to_uppercase());
+    (sgbd_clean, prg)
 }
 
 fn clean_job_name(job_label: &str) -> &str {
     job_label.split_whitespace().next().unwrap_or("FS_LESEN")
+}
+
+fn populate_module_list(app: &BimmerDeskWindow, chassis: &str) -> (String, String) {
+    let raw_modules = ncs_cabd::get_chassis_modules(chassis);
+    let mut display_list: Vec<slint::SharedString> = Vec::new();
+    for (ecu, desc) in &raw_modules {
+        display_list.push(format!("{ecu} - {desc}").into());
+    }
+    if display_list.is_empty() {
+        display_list.push("DME - Digital Motor Electronics".into());
+    }
+    let first = display_list[0].to_string();
+    app.set_module_list(slint::ModelRc::new(slint::VecModel::from(display_list)));
+    app.set_selected_module(first.clone().into());
+    let (sgbd, prg) = map_module_selection_to_sgbd(chassis, &first);
+    app.set_live_target_sgbd(sgbd.clone().into());
+    app.set_tool32_prg_name(prg.into());
+    (sgbd, first)
 }
 
 fn main() {
@@ -117,22 +144,31 @@ fn main() {
     let is_simulated = Arc::new(AtomicBool::new(!connected));
     app.set_is_simulated(is_simulated.load(Ordering::SeqCst));
 
-    // Dynamic SGBD and Job state
-    let current_sgbd = Arc::new(std::sync::Mutex::new("ms430ds0".to_string()));
+    // Dynamic Series Module Population & SGBD state
+    let (initial_sgbd, initial_mod) = populate_module_list(&app, "E39");
+    let current_chassis = Arc::new(std::sync::Mutex::new("E39".to_string()));
+    let current_module_label = Arc::new(std::sync::Mutex::new(initial_mod));
+    let current_sgbd = Arc::new(std::sync::Mutex::new(initial_sgbd));
     let current_job = Arc::new(std::sync::Mutex::new("FS_LESEN".to_string()));
 
     // Module dropdown selection callback
     let sgbd_handle = Arc::clone(&current_sgbd);
+    let ch_handle = Arc::clone(&current_chassis);
+    let mod_handle = Arc::clone(&current_module_label);
     let app_weak = app.as_weak();
     app.on_module_selected(move |mod_text| {
-        let (sgbd, prg) = map_module_selection_to_sgbd(&mod_text);
-        if let Ok(mut g) = sgbd_handle.lock() {
-            *g = sgbd.to_string();
+        if let Ok(mut g) = mod_handle.lock() {
+            *g = mod_text.to_string();
         }
-        println!("Selected ECU module: {} -> SGBD: {}", mod_text, sgbd);
+        let chassis = ch_handle.lock().map(|g| g.clone()).unwrap_or_else(|_| "E39".into());
+        let (sgbd, prg) = map_module_selection_to_sgbd(&chassis, &mod_text);
+        if let Ok(mut g) = sgbd_handle.lock() {
+            *g = sgbd.clone();
+        }
+        println!("Selected ECU module: {} on {} -> SGBD: {}", mod_text, chassis, sgbd);
         if let Some(app) = app_weak.upgrade() {
             app.set_live_target_sgbd(sgbd.into());
-            app.set_tool32_prg_name(prg.into());
+            app.set_tool32_prg_name(prg.clone().into());
             app.set_status_text(format!("Target ECU swapped to {} ({})", mod_text, prg).into());
         }
     });
@@ -180,12 +216,32 @@ fn main() {
         }
     });
 
-    // Chassis filter callback
+    // Chassis filter callback (dynamically populates all modules for selected series)
+    let ch_handle = Arc::clone(&current_chassis);
+    let mod_handle = Arc::clone(&current_module_label);
+    let sgbd_handle_filter = Arc::clone(&current_sgbd);
     let app_weak = app.as_weak();
     app.on_filter_changed(move |filter| {
-        println!("Chassis filter changed to: {}", filter);
+        if let Ok(mut g) = ch_handle.lock() {
+            *g = filter.to_string();
+        }
+        let is_f_series = filter.starts_with('F');
+        let iface_note = if is_f_series {
+            " [Protocol: UDS / DoIP (ENET/ICOM) Active]"
+        } else {
+            " [Protocol: K+DCAN / DS2 (STD:OBD) Active]"
+        };
+
         if let Some(app) = app_weak.upgrade() {
-            app.set_status_text(format!("Loaded workshop configuration for BMW {}", filter).into());
+            let (new_sgbd, new_mod) = populate_module_list(&app, &filter);
+            if let Ok(mut g) = sgbd_handle_filter.lock() {
+                *g = new_sgbd.clone();
+            }
+            if let Ok(mut g) = mod_handle.lock() {
+                *g = new_mod;
+            }
+            println!("Chassis filter changed to: {} -> SGBD: {}", filter, new_sgbd);
+            app.set_status_text(format!("Loaded {} module catalog for BMW {}{}", if filter == "All" { "universal" } else { "series" }, filter, iface_note).into());
         }
     });
 
