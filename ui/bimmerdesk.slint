@@ -216,10 +216,6 @@ export component BimmerDeskWindow inherits Window {
     in-out property <string> tool32-job-arg: "";
     in-out property <string> tool32-output-log: "Ready to execute low-level EDIABAS SGBD functions.";
 
-    // German-to-English Automotive Translator
-    in-out property <string> trans-input: "KUEHLMITTELTEMPERATUR ZU HOCH";
-    in-out property <string> trans-output: "Coolant temperature too high";
-
     callback filter-changed(string);
     callback toggle-live-polling();
     callback execute-selected-job();
@@ -230,7 +226,6 @@ export component BimmerDeskWindow inherits Window {
     callback resolve-winkfp-zb(string);
     callback execute-tool32-job(string, string, string);
     callback toggle-simulation();
-    callback translate-text(string);
 
     ScrollView {
         VerticalLayout {
@@ -330,7 +325,6 @@ export component BimmerDeskWindow inherits Window {
                 NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
                 NavPill { label: "⚡ WinKFP Comfort Updates (.HIS)"; is-active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
                 NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-                NavPill { label: "🌐 BMW Translator (30,400+ terms)"; is-active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
             }
 
             // Chassis Filter Bar (visible on Home, INPA, and NCS)
@@ -756,60 +750,6 @@ export component BimmerDeskWindow inherits Window {
                 }
             }
 
-            // TAB 5: GERMAN-TO-ENGLISH AUTOMOTIVE TRANSLATOR
-            if root.active-tab == 5 : VerticalLayout {
-                spacing: 14px;
-
-                Rectangle {
-                    background: #131926;
-                    border-radius: 12px;
-                    border-width: 1px;
-                    border-color: #283548;
-
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 14px;
-
-                        Text {
-                            text: "🌐 BMW INPA & Tool32 Automotive Translator (30,400+ Terms)";
-                            font-size: 16px;
-                            font-weight: 700;
-                            color: #ffffff;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            LineEdit {
-                                placeholder-text: "Enter German BMW diagnostic text (e.g. DREHZAHL, KUEHLMITTEL, FEHLERSPEICHER)...";
-                                text <=> root.trans-input;
-                            }
-                            Button {
-                                text: "Translate ➔";
-                                primary: true;
-                                clicked => { root.translate-text(root.trans-input); }
-                            }
-                        }
-
-                        Rectangle {
-                            background: #0b0f19;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: #1e293b;
-                            HorizontalLayout {
-                                padding: 16px;
-                                Text {
-                                    text: root.trans-output;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    color: #38bdf8;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Bottom Status Strip
             Rectangle {
                 background: #131926;
@@ -828,7 +768,7 @@ export component BimmerDeskWindow inherits Window {
                         color: #94a3b8;
                     }
                     Text {
-                        text: "BMW Bavarian Apex Suite & BimmerDesk 64 • Slint Retained Engine";
+                        text: "BimmerDesk 64 v2.0 • 64-Bit api64.dll • Slint Retained Mode";
                         font-size: 11px;
                         font-weight: 700;
                         color: #3b82f6;

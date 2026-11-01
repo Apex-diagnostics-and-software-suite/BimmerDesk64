@@ -351,17 +351,6 @@ fn main() {
         }
     });
 
-    // German-to-English Automotive Translator callback
-    let app_weak = app.as_weak();
-    app.on_translate_text(move |text| {
-        let dict = bmw_translations::TranslationDictionary::global();
-        let translated = dict.translate(&text);
-        if let Some(app) = app_weak.upgrade() {
-            app.set_trans_output(translated.into());
-            app.set_status_text("Translated BMW diagnostic text".into());
-        }
-    });
-
     println!("Running Slint event loop...");
     if let Err(e) = app.run() {
         eprintln!("Slint event loop error: {}", e);
