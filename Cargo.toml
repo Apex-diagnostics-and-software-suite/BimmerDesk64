@@ -16,6 +16,13 @@ path = "src/installer_main.rs"
 
 [dependencies]
 slint = "1"
+bmw-core = { path = "../BMWApexSuite/rust/crates/bmw-core" }
+bmw-ediabas = { path = "../BMWApexSuite/rust/crates/bmw-ediabas" }
+bmw-coding = { path = "../BMWApexSuite/rust/crates/bmw-coding" }
+bmw-translations = { path = "../BMWApexSuite/rust/crates/bmw-translations" }
+bmw-service = { path = "../BMWApexSuite/rust/crates/bmw-service" }
+bmw-firmware = { path = "../BMWApexSuite/rust/crates/bmw-firmware" }
+bmw-database = { path = "../BMWApexSuite/rust/crates/bmw-database" }
 eframe = "0.31"
 egui = "0.31"
 egui_extras = { version = "0.31", features = ["image"] }

@@ -1,5 +1,5 @@
 // BMW Bavarian Apex Studio & BimmerDesk Unified v3.0 — Slint UI Definition
-import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit } from "std-widgets.slint";
+import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 
 component NavPill inherits Rectangle {
     in property <string> label;
@@ -150,26 +150,54 @@ component WorkshopCard inherits Rectangle {
 export component BimmerDeskWindow inherits Window {
     title: "BimmerDesk 64 v2.0 (Slint Edition)";
     icon: @image-url("icon.png");
-    preferred-width: 1260px;
-    preferred-height: 840px;
+    preferred-width: 1280px;
+    preferred-height: 860px;
     background: #0b0f19;
 
-    in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32
+    in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32, 5: Translator
     in-out property <string> active-filter: "E39";
     in-out property <string> status-text: "Ready — 64-Bit api64.dll Linked";
     in-out property <string> voltage-text: "12.60V (Normal)";
     in-out property <bool> ignition-on: true;
     in-out property <bool> is-simulated: false;
 
-    // Live Gauges Telemetry Properties
+    // Live Gauges Telemetry Properties (Dynamic KL15 & KL30!)
     in-out property <float> live-rpm: 750.0;
     in-out property <float> live-speed: 0.0;
     in-out property <float> live-coolant: 92.0;
     in-out property <float> live-batt: 13.8;
     in-out property <float> live-throttle: 2.0;
     in-out property <float> live-brake-press: 0.0;
-    in-out property <string> live-target-sgbd: "ms430ds0";
     in-out property <bool> live-polling: false;
+
+    // Module & Mode Dropdowns (Select SGBD & Diagnostic Jobs!)
+    in-out property <[string]> module-list: [
+        "DME / DDE (Engine MS430DS0 / D50M57)",
+        "EGS / AGS (Gearbox GS8602 / GS8604)",
+        "ABS / DSC (Dynamic Stability DSC57)",
+        "IKE / KOMBI (Instrument Cluster)",
+        "IHKA (Automatic Climate Control)",
+        "LCM / ALSZ (Light Check Module)",
+        "EWS3 / CAS (Immobilizer & Security)",
+        "AIRBAG / MRS (Passive Safety)",
+        "PDC (Park Distance Control)",
+        "RADIO / BM54 (Onboard Navigation)"
+    ];
+    in-out property <string> selected-module: "DME / DDE (Engine MS430DS0 / D50M57)";
+
+    in-out property <[string]> job-list: [
+        "FS_LESEN (Read Diagnostic Trouble Codes)",
+        "FS_LOESCHEN (Clear Diagnostic Fault Memory)",
+        "STATUS_LESEN (Stream Live Analog Values)",
+        "STATUS_DIGITAL (Terminal 15/R, Brake, Clutch)",
+        "IDENT (ECU Serial, Part Number & Assembly)",
+        "INFO (Manufacturing Date & Hardware Index)",
+        "CODIERDATEN_LESEN (Read EEPROM Calibration)",
+        "ADAPTION_LOESCHEN (Reset Fuel/Air Adaptations)",
+        "ABGLEICH_LENKWINKEL (Calibrate Steering Angle)"
+    ];
+    in-out property <string> selected-job: "FS_LESEN (Read Diagnostic Trouble Codes)";
+    in-out property <string> live-target-sgbd: "ms430ds0";
 
     // NCS Expert Coding & FA
     in-out property <string> ncs-search: "";
@@ -188,21 +216,28 @@ export component BimmerDeskWindow inherits Window {
     in-out property <string> tool32-job-arg: "";
     in-out property <string> tool32-output-log: "Ready to execute low-level EDIABAS SGBD functions.";
 
+    // German-to-English Automotive Translator
+    in-out property <string> trans-input: "KUEHLMITTELTEMPERATUR ZU HOCH";
+    in-out property <string> trans-output: "Coolant temperature too high";
+
     callback filter-changed(string);
     callback toggle-live-polling();
-    callback execute-inpa-job(string);
+    callback execute-selected-job();
+    callback module-selected(string);
+    callback job-selected(string);
     callback toggle-ncs-parameter();
     callback save-fsw-man();
     callback resolve-winkfp-zb(string);
     callback execute-tool32-job(string, string, string);
     callback toggle-simulation();
+    callback translate-text(string);
 
     ScrollView {
         VerticalLayout {
             padding: 20px;
             spacing: 16px;
 
-            // Top Header Bar
+            // Top Header Bar with Live KL30 & KL15
             Rectangle {
                 background: #131926;
                 border-radius: 14px;
@@ -224,13 +259,13 @@ export component BimmerDeskWindow inherits Window {
                             alignment: center;
                             spacing: 2px;
                             Text {
-                                text: "BMW Bavarian Apex Studio & BimmerDesk 64";
+                                text: "BimmerDesk 64 Professional";
                                 font-size: 20px;
                                 font-weight: 800;
                                 color: #ffffff;
                             }
                             Text {
-                                text: "v3.0 Retained Slint Engine • Native 64-Bit api64.dll • Unified INPA, NCS Expert, WinKFP & Tool32";
+                                text: "v2.0 Slint Engine • Native 64-Bit api64.dll • Dynamic Module & Job Selectors • German Translator";
                                 font-size: 12px;
                                 color: #94a3b8;
                             }
@@ -239,6 +274,7 @@ export component BimmerDeskWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 10px;
+                        // Dynamic KL30 Battery Indicator
                         Rectangle {
                             background: #10b981.transparentize(0.85);
                             border-radius: 8px;
@@ -258,6 +294,7 @@ export component BimmerDeskWindow inherits Window {
                             }
                         }
 
+                        // Dynamic KL15 Ignition Indicator
                         Rectangle {
                             background: root.ignition-on ? #10b981.transparentize(0.85) : #f59e0b.transparentize(0.85);
                             border-radius: 8px;
@@ -293,6 +330,7 @@ export component BimmerDeskWindow inherits Window {
                 NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
                 NavPill { label: "⚡ WinKFP Comfort Updates (.HIS)"; is-active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
                 NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                NavPill { label: "🌐 BMW Translator (30,400+ terms)"; is-active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
             }
 
             // Chassis Filter Bar (visible on Home, INPA, and NCS)
@@ -365,7 +403,7 @@ export component BimmerDeskWindow inherits Window {
                 }
             }
 
-            // TAB 1: INPA DIAGNOSTICS & LIVE GAUGES
+            // TAB 1: INPA DIAGNOSTICS & LIVE GAUGES (WITH DROPDOWNS!)
             if root.active-tab == 1 : VerticalLayout {
                 spacing: 14px;
 
@@ -414,46 +452,82 @@ export component BimmerDeskWindow inherits Window {
                     }
                 }
 
-                // INPA Control Strip
+                // Interactive Module & Job Selection Card (Dropdowns & Click Buttons)
                 Rectangle {
                     background: #131926;
                     border-radius: 12px;
                     border-width: 1px;
                     border-color: #283548;
 
-                    HorizontalLayout {
-                        padding: 14px;
+                    VerticalLayout {
+                        padding: 16px;
                         spacing: 12px;
-                        alignment: space-between;
+
+                        Text {
+                            text: "Select Control Module (SGBD / .IPO) & Diagnostic Routine";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #ffffff;
+                        }
 
                         HorizontalLayout {
-                            spacing: 10px;
-                            Button {
-                                text: root.live-polling ? "⏹ Stop Live Gauges" : "▶ Start Live Gauges (20Hz)";
-                                primary: true;
-                                clicked => { root.toggle-live-polling(); }
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "Control Module:";
+                                    font-size: 11px;
+                                    color: #94a3b8;
+                                }
+                                ComboBox {
+                                    model: root.module-list;
+                                    current-value <=> root.selected-module;
+                                    selected => { root.module-selected(root.selected-module); }
+                                }
                             }
-                            Button {
-                                text: "Read Fault Codes (FS_LESEN)";
-                                clicked => { root.execute-inpa-job("FS_LESEN"); }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "Diagnostic Function / Job:";
+                                    font-size: 11px;
+                                    color: #94a3b8;
+                                }
+                                ComboBox {
+                                    model: root.job-list;
+                                    current-value <=> root.selected-job;
+                                    selected => { root.job-selected(root.selected-job); }
+                                }
                             }
-                            Button {
-                                text: "Clear Fault Codes (FS_LOESCHEN)";
-                                clicked => { root.execute-inpa-job("FS_LOESCHEN"); }
+
+                            VerticalLayout {
+                                alignment: end;
+                                Button {
+                                    text: "▶ Execute Selected Job";
+                                    primary: true;
+                                    clicked => { root.execute-selected-job(); }
+                                }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: "Target SGBD:";
-                                font-size: 12px;
-                                color: #94a3b8;
-                                vertical-alignment: center;
+                            spacing: 10px;
+                            Button {
+                                text: root.live-polling ? "⏹ Stop Live Telemetry" : "⚡ Start Live Gauges (20Hz)";
+                                clicked => { root.toggle-live-polling(); }
                             }
-                            LineEdit {
-                                width: 140px;
-                                text <=> root.live-target-sgbd;
+                            Button {
+                                text: "Read Faults (FS_LESEN)";
+                                clicked => { root.job-selected("FS_LESEN"); root.execute-selected-job(); }
+                            }
+                            Button {
+                                text: "Clear Faults (FS_LOESCHEN)";
+                                clicked => { root.job-selected("FS_LOESCHEN"); root.execute-selected-job(); }
+                            }
+                            Button {
+                                text: "ECU Identification (IDENT)";
+                                clicked => { root.job-selected("IDENT"); root.execute-selected-job(); }
                             }
                         }
                     }
@@ -682,6 +756,60 @@ export component BimmerDeskWindow inherits Window {
                 }
             }
 
+            // TAB 5: GERMAN-TO-ENGLISH AUTOMOTIVE TRANSLATOR
+            if root.active-tab == 5 : VerticalLayout {
+                spacing: 14px;
+
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        Text {
+                            text: "🌐 BMW INPA & Tool32 Automotive Translator (30,400+ Terms)";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: #ffffff;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            LineEdit {
+                                placeholder-text: "Enter German BMW diagnostic text (e.g. DREHZAHL, KUEHLMITTEL, FEHLERSPEICHER)...";
+                                text <=> root.trans-input;
+                            }
+                            Button {
+                                text: "Translate ➔";
+                                primary: true;
+                                clicked => { root.translate-text(root.trans-input); }
+                            }
+                        }
+
+                        Rectangle {
+                            background: #0b0f19;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #1e293b;
+                            HorizontalLayout {
+                                padding: 16px;
+                                Text {
+                                    text: root.trans-output;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    color: #38bdf8;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Bottom Status Strip
             Rectangle {
                 background: #131926;
@@ -700,7 +828,7 @@ export component BimmerDeskWindow inherits Window {
                         color: #94a3b8;
                     }
                     Text {
-                        text: "BMW Bavarian Apex Suite v3.0 • Slint Retained Engine";
+                        text: "BMW Bavarian Apex Suite & BimmerDesk 64 • Slint Retained Engine";
                         font-size: 11px;
                         font-weight: 700;
                         color: #3b82f6;
