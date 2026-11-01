@@ -689,7 +689,7 @@ impl eframe::App for ApexEdiabasStudioApp {
         }
 
         // Clean Left Navigation Dock Sidebar
-        egui::SidePanel::left("avalonia_sidebar")
+        egui::SidePanel::left("fluent_sidebar")
             .resizable(false)
             .exact_width(248.0)
             .frame(
@@ -943,7 +943,7 @@ impl eframe::App for ApexEdiabasStudioApp {
         }
 
         // Bottom Status Bar + Optional Expandable Raw Results Drawer
-        egui::TopBottomPanel::bottom("avalonia_status_bar")
+        egui::TopBottomPanel::bottom("status_bar_bottom")
             .frame(
                 egui::Frame::NONE
                     .fill(COLOR_SIDEBAR)

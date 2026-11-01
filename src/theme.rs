@@ -1,24 +1,24 @@
-//! Avalonia UI (SukiUI / Semi.Avalonia Dark) Design System for egui.
+//! BMW Bavarian Design System for egui.
 #![allow(dead_code)]
 //!
-//! Recreates the modern, airy, high-clarity Avalonia v11 (SukiUI / Semi Dark) aesthetic:
+//! Recreates the modern, airy, high-clarity Modern (SukiUI / Semi Dark) aesthetic:
 //! - Deep Indigo-Charcoal Base Canvas: `#11131A`
 //! - Floating Dock Sidebar Surface: `#161922`
-//! - Elevated Avalonia Card Surface: `#1B202C` with subtle specular border `#2B3245`
+//! - Elevated Card Surface: `#1B202C` with subtle specular border `#2B3245`
 //! - Sunken Input Well: `#0D1017`
-//! - Primary Avalonia Accent: Electric Indigo-Azure `#4F8EF7` / Hover `#6EA3FF`
+//! - Primary Accent: Electric Indigo-Azure `#4F8EF7` / Hover `#6EA3FF`
 //! - Pill-style Segmented Tab Strips, soft tinted badges, and generous workshop spacing.
 
 use egui::{Color32, CornerRadius, RichText, Stroke, Ui, Visuals};
 
-pub const COLOR_BG_MICA: Color32 = Color32::from_rgb(17, 19, 26);       // #11131A Avalonia Base Canvas
-pub const COLOR_SIDEBAR: Color32 = Color32::from_rgb(22, 25, 34);       // #161922 Avalonia Dock Surface
-pub const COLOR_CARD_BG: Color32 = Color32::from_rgb(27, 32, 44);       // #1B202C Avalonia Elevated Card
+pub const COLOR_BG_MICA: Color32 = Color32::from_rgb(17, 19, 26);       // #11131A Base Canvas
+pub const COLOR_SIDEBAR: Color32 = Color32::from_rgb(22, 25, 34);       // #161922 Dock Surface
+pub const COLOR_CARD_BG: Color32 = Color32::from_rgb(27, 32, 44);       // #1B202C Elevated Card
 pub const COLOR_CARD_BORDER: Color32 = Color32::from_rgb(43, 50, 69);   // #2B3245 Subtle Specular Border
 pub const COLOR_CARD_HOVER: Color32 = Color32::from_rgb(36, 43, 59);    // #242B3B Interactive Hover
 pub const COLOR_INPUT_WELL: Color32 = Color32::from_rgb(13, 16, 23);    // #0D1017 Sunken Input Well
 
-pub const COLOR_ACCENT: Color32 = Color32::from_rgb(79, 142, 247);        // #4F8EF7 Avalonia Azure-Indigo
+pub const COLOR_ACCENT: Color32 = Color32::from_rgb(79, 142, 247);        // #4F8EF7 Azure-Indigo
 pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(110, 163, 255); // #6EA3FF Soft Bright Azure
 pub const COLOR_ACCENT_ACTIVE: Color32 = Color32::from_rgb(56, 116, 224); // #3874E0 Pressed Accent
 
@@ -39,7 +39,7 @@ pub const CARD_CORNER_RADIUS: CornerRadius = CornerRadius::same(10);
 
 static FONTS_INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Applies the Avalonia UI (SukiUI / Semi Dark) theme to the egui context.
+/// Applies the BMW Bavarian Design System theme to the egui context.
 pub fn apply_fluent_theme(ctx: &egui::Context) {
     if !FONTS_INITIALIZED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         configure_fonts(ctx);
@@ -65,13 +65,13 @@ pub fn apply_fluent_theme(ctx: &egui::Context) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, COLOR_TEXT_PRIMARY);
     visuals.widgets.noninteractive.corner_radius = CORNER_RADIUS;
 
-    // Inactive interactive controls (Avalonia subtle raised buttons & combo boxes)
+    // Inactive interactive controls (Subtle raised buttons & combo boxes)
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(34, 40, 54);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(54, 63, 84));
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, COLOR_TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CORNER_RADIUS;
 
-    // Hovered controls (Avalonia soft glow border + elevated surface)
+    // Hovered controls (Soft glow border + elevated surface)
     visuals.widgets.hovered.bg_fill = COLOR_CARD_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, COLOR_ACCENT_HOVER);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
@@ -128,7 +128,7 @@ pub fn render_m_stripe(ui: &mut Ui) {
     );
 }
 
-/// Renders an Avalonia SukiUI-style elevated surface card with a soft 1px specular border and 10px radius.
+/// Renders an Elevated elevated surface card with a soft 1px specular border and 10px radius.
 pub fn fluent_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
         .fill(COLOR_CARD_BG)
@@ -142,7 +142,7 @@ pub fn fluent_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Beginner-friendly Avalonia InfoBar / Stepper Banner that explains in plain English
+/// Beginner-friendly InfoBar / Stepper Banner that explains in plain English
 /// what the current screen does and shows numbered step pills.
 pub fn workshop_guide_banner(
     ui: &mut Ui,
@@ -199,7 +199,7 @@ pub fn workshop_guide_banner(
         });
 }
 
-/// Avalonia Semi-style soft pastel status pill badge.
+/// Status soft pastel status pill badge.
 pub fn status_badge(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::NONE
         .fill(color.gamma_multiply(0.15))
@@ -211,7 +211,7 @@ pub fn status_badge(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-/// Renders an Avalonia SegmentedControl / TabStrip pill button.
+/// Renders an TabStrip / TabStrip pill button.
 pub fn defined_tab_button(ui: &mut Ui, is_active: bool, text: &str) -> egui::Response {
     let (bg_color, border_stroke, text_color) = if is_active {
         (
