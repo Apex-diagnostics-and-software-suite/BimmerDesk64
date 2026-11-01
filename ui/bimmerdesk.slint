@@ -1,4 +1,4 @@
-// BimmerDesk 64 v2.0 — Slint UI Definition
+// BMW Bavarian Apex Studio & BimmerDesk Unified v3.0 — Slint UI Definition
 import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit } from "std-widgets.slint";
 
 component NavPill inherits Rectangle {
@@ -32,30 +32,81 @@ component NavPill inherits Rectangle {
     }
 }
 
+component MiniGauge inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> progress; // 0.0 to 1.0
+    in property <color> bar-color: #3b82f6;
+
+    background: #0f172a;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #1e293b;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: root.label;
+                font-size: 11px;
+                font-weight: 700;
+                color: #94a3b8;
+            }
+            Text {
+                text: root.value-text;
+                font-size: 14px;
+                font-weight: 800;
+                color: #ffffff;
+            }
+        }
+
+        // Progress Track
+        Rectangle {
+            height: 6px;
+            background: #1e293b;
+            border-radius: 3px;
+
+            Rectangle {
+                x: 0;
+                width: parent.width * Math.max(0.0, Math.min(1.0, root.progress));
+                height: parent.height;
+                background: root.bar-color;
+                border-radius: 3px;
+                animate width { duration: 150ms; }
+            }
+        }
+    }
+}
+
 component WorkshopCard inherits Rectangle {
-    in property <string> title;
-    in property <string> badge;
+    in property <string> icon-title;
+    in property <string> badge-text;
     in property <color> badge-color;
-    in property <string> desc;
-    in property <string> btn-label;
+    in property <string> description;
+    in property <string> button-label;
     callback action();
 
     background: #131926;
-    border-radius: 12px;
+    border-radius: 14px;
     border-width: 1px;
     border-color: #283548;
+    animate border-color { duration: 200ms; }
 
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
 
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: root.title;
+                text: root.icon-title;
                 font-size: 15px;
                 font-weight: 700;
                 color: #ffffff;
+                vertical-alignment: center;
             }
             Rectangle {
                 background: root.badge-color.transparentize(0.85);
@@ -68,17 +119,18 @@ component WorkshopCard inherits Rectangle {
                     padding-top: 3px;
                     padding-bottom: 3px;
                     Text {
-                        text: root.badge;
+                        text: root.badge-text;
                         font-size: 11px;
                         font-weight: 700;
                         color: root.badge-color;
+                        vertical-alignment: center;
                     }
                 }
             }
         }
 
         Text {
-            text: root.desc;
+            text: root.description;
             font-size: 12px;
             color: #94a3b8;
             wrap: word-wrap;
@@ -87,7 +139,7 @@ component WorkshopCard inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             Button {
-                text: root.btn-label;
+                text: root.button-label;
                 primary: true;
                 clicked => { root.action(); }
             }
@@ -98,36 +150,59 @@ component WorkshopCard inherits Rectangle {
 export component BimmerDeskWindow inherits Window {
     title: "BimmerDesk 64 v2.0 (Slint Edition)";
     icon: @image-url("icon.png");
-    preferred-width: 1200px;
-    preferred-height: 800px;
+    preferred-width: 1260px;
+    preferred-height: 840px;
     background: #0b0f19;
 
-    in-out property <int> active-nav: 0; // 0: Home, 1: INPA, 2: NCS, 3: WinKFP, 4: Tool32
-    in-out property <string> active-chassis: "E39";
-    in-out property <string> status-msg: "64-Bit api64.dll Ready";
-    in-out property <string> live-voltage: "12.60V (OK)";
-    in-out property <bool> has-ignition: true;
+    in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32
+    in-out property <string> active-filter: "E39";
+    in-out property <string> status-text: "Ready — 64-Bit api64.dll Linked";
+    in-out property <string> voltage-text: "12.60V (Normal)";
+    in-out property <bool> ignition-on: true;
+    in-out property <bool> is-simulated: false;
 
-    // View data
-    in-out property <string> inpa-search: "";
+    // Live Gauges Telemetry Properties
+    in-out property <float> live-rpm: 750.0;
+    in-out property <float> live-speed: 0.0;
+    in-out property <float> live-coolant: 92.0;
+    in-out property <float> live-batt: 13.8;
+    in-out property <float> live-throttle: 2.0;
+    in-out property <float> live-brake-press: 0.0;
+    in-out property <string> live-target-sgbd: "ms430ds0";
+    in-out property <bool> live-polling: false;
+
+    // NCS Expert Coding & FA
     in-out property <string> ncs-search: "";
-    in-out property <string> winkfp-input-zb: "";
-    in-out property <string> winkfp-resolved-path: "";
-    in-out property <string> tool32-search: "";
+    in-out property <string> ncs-fa-str: "E90_#0311&LCSW%0475*VB71$205$249$302$337$403$522$609$704";
+    in-out property <string> ncs-param-title: "DRL (Daytime Running Lights)";
+    in-out property <string> ncs-param-key: "TAGFAHRLICHT_ECE";
+    in-out property <bool> ncs-param-active: true;
 
-    callback select-chassis(string);
-    callback launch-inpa-job(string);
-    callback read-fsw-psw();
-    callback write-fsw-man();
-    callback resolve-zb(string);
-    callback run-prg-job(string, string);
+    // WinKFP ZB Finder
+    in-out property <string> winkfp-input-zb: "7545678";
+    in-out property <string> winkfp-result-text: "Enter 7-digit ZB number to trace official BMW .HIS update chain.";
+
+    // Tool32 & PRG Runner
+    in-out property <string> tool32-prg-name: "MS430DS0.PRG";
+    in-out property <string> tool32-job-name: "FS_LESEN";
+    in-out property <string> tool32-job-arg: "";
+    in-out property <string> tool32-output-log: "Ready to execute low-level EDIABAS SGBD functions.";
+
+    callback filter-changed(string);
+    callback toggle-live-polling();
+    callback execute-inpa-job(string);
+    callback toggle-ncs-parameter();
+    callback save-fsw-man();
+    callback resolve-winkfp-zb(string);
+    callback execute-tool32-job(string, string, string);
+    callback toggle-simulation();
 
     ScrollView {
         VerticalLayout {
             padding: 20px;
             spacing: 16px;
 
-            // Header Banner
+            // Top Header Bar
             Rectangle {
                 background: #131926;
                 border-radius: 14px;
@@ -149,13 +224,13 @@ export component BimmerDeskWindow inherits Window {
                             alignment: center;
                             spacing: 2px;
                             Text {
-                                text: "BimmerDesk 64";
+                                text: "BMW Bavarian Apex Studio & BimmerDesk 64";
                                 font-size: 20px;
                                 font-weight: 800;
                                 color: #ffffff;
                             }
                             Text {
-                                text: "Professional 64-Bit BMW Diagnostic & Engineering Workbench • Slint Retained Engine";
+                                text: "v3.0 Retained Slint Engine • Native 64-Bit api64.dll • Unified INPA, NCS Expert, WinKFP & Tool32";
                                 font-size: 12px;
                                 color: #94a3b8;
                             }
@@ -175,47 +250,53 @@ export component BimmerDeskWindow inherits Window {
                                 padding-top: 6px;
                                 padding-bottom: 6px;
                                 Text {
-                                    text: "🟢 KL30: " + root.live-voltage;
+                                    text: "🟢 KL30: " + root.voltage-text;
                                     font-size: 12px;
                                     font-weight: 700;
                                     color: #10b981;
                                 }
                             }
                         }
+
                         Rectangle {
-                            background: root.has-ignition ? #10b981.transparentize(0.85) : #f59e0b.transparentize(0.85);
+                            background: root.ignition-on ? #10b981.transparentize(0.85) : #f59e0b.transparentize(0.85);
                             border-radius: 8px;
                             border-width: 1px;
-                            border-color: root.has-ignition ? #10b981 : #f59e0b;
+                            border-color: root.ignition-on ? #10b981 : #f59e0b;
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 padding-top: 6px;
                                 padding-bottom: 6px;
                                 Text {
-                                    text: root.has-ignition ? "🟢 KL15: IGNITION ON" : "🟡 KL15: STANDBY";
+                                    text: root.ignition-on ? "🟢 KL15: IGNITION ON" : "🟡 KL15: STANDBY";
                                     font-size: 12px;
                                     font-weight: 700;
-                                    color: root.has-ignition ? #10b981 : #f59e0b;
+                                    color: root.ignition-on ? #10b981 : #f59e0b;
                                 }
                             }
+                        }
+
+                        Button {
+                            text: root.is-simulated ? "Mode: SIMULATION" : "Mode: LIVE HARDWARE";
+                            clicked => { root.toggle-simulation(); }
                         }
                     }
                 }
             }
 
-            // Navigation Tabs
+            // Main Navigation Pills
             HorizontalLayout {
                 spacing: 8px;
-                NavPill { label: "🏠 Home & Chassis"; is-active: root.active-nav == 0; clicked => { root.active-nav = 0; } }
-                NavPill { label: "🩺 INPA Diagnostics & Live Gauges"; is-active: root.active-nav == 1; clicked => { root.active-nav = 1; } }
-                NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-nav == 2; clicked => { root.active-nav = 2; } }
-                NavPill { label: "⚡ WinKFP Comfort ZB Finder"; is-active: root.active-nav == 3; clicked => { root.active-nav = 3; } }
-                NavPill { label: "🛠 Tool32 & EDIABAS Jobs"; is-active: root.active-nav == 4; clicked => { root.active-nav = 4; } }
+                NavPill { label: "🏠 Home & Car Selector"; is-active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                NavPill { label: "🩺 INPA Diagnostics & Live Gauges"; is-active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                NavPill { label: "⚡ WinKFP Comfort Updates (.HIS)"; is-active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
             }
 
-            // Chassis Filter Bar (when in Home or INPA)
-            if root.active-nav == 0 || root.active-nav == 1 : Rectangle {
+            // Chassis Filter Bar (visible on Home, INPA, and NCS)
+            if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 : Rectangle {
                 background: #131926;
                 border-radius: 12px;
                 border-width: 1px;
@@ -223,7 +304,7 @@ export component BimmerDeskWindow inherits Window {
 
                 HorizontalLayout {
                     padding: 12px;
-                    spacing: 12px;
+                    spacing: 10px;
                     Text {
                         text: "BMW Chassis:";
                         font-size: 13px;
@@ -231,238 +312,370 @@ export component BimmerDeskWindow inherits Window {
                         color: #ffffff;
                         vertical-alignment: center;
                     }
-                    NavPill { label: "ALL"; is-active: root.active-chassis == "ALL"; clicked => { root.active-chassis = "ALL"; root.select-chassis("ALL"); } }
-                    NavPill { label: "E36"; is-active: root.active-chassis == "E36"; clicked => { root.active-chassis = "E36"; root.select-chassis("E36"); } }
-                    NavPill { label: "E38"; is-active: root.active-chassis == "E38"; clicked => { root.active-chassis = "E38"; root.select-chassis("E38"); } }
-                    NavPill { label: "E39"; is-active: root.active-chassis == "E39"; clicked => { root.active-chassis = "E39"; root.select-chassis("E39"); } }
-                    NavPill { label: "E46"; is-active: root.active-chassis == "E46"; clicked => { root.active-chassis = "E46"; root.select-chassis("E46"); } }
-                    NavPill { label: "E53"; is-active: root.active-chassis == "E53"; clicked => { root.active-chassis = "E53"; root.select-chassis("E53"); } }
-                    NavPill { label: "E60"; is-active: root.active-chassis == "E60"; clicked => { root.active-chassis = "E60"; root.select-chassis("E60"); } }
-                    NavPill { label: "E90"; is-active: root.active-chassis == "E90"; clicked => { root.active-chassis = "E90"; root.select-chassis("E90"); } }
-                    NavPill { label: "F10"; is-active: root.active-chassis == "F10"; clicked => { root.active-chassis = "F10"; root.select-chassis("F10"); } }
+                    NavPill { label: "All Series"; is-active: root.active-filter == "All"; clicked => { root.active-filter = "All"; root.filter-changed("All"); } }
+                    NavPill { label: "E36 (3er)"; is-active: root.active-filter == "E36"; clicked => { root.active-filter = "E36"; root.filter-changed("E36"); } }
+                    NavPill { label: "E38 (7er)"; is-active: root.active-filter == "E38"; clicked => { root.active-filter = "E38"; root.filter-changed("E38"); } }
+                    NavPill { label: "E39 (5er)"; is-active: root.active-filter == "E39"; clicked => { root.active-filter = "E39"; root.filter-changed("E39"); } }
+                    NavPill { label: "E46 (3er)"; is-active: root.active-filter == "E46"; clicked => { root.active-filter = "E46"; root.filter-changed("E46"); } }
+                    NavPill { label: "E53 (X5)";  is-active: root.active-filter == "E53"; clicked => { root.active-filter = "E53"; root.filter-changed("E53"); } }
+                    NavPill { label: "E60 (5er)"; is-active: root.active-filter == "E60"; clicked => { root.active-filter = "E60"; root.filter-changed("E60"); } }
+                    NavPill { label: "E90 (3er)"; is-active: root.active-filter == "E90"; clicked => { root.active-filter = "E90"; root.filter-changed("E90"); } }
+                    NavPill { label: "F10 (5er)"; is-active: root.active-filter == "F10"; clicked => { root.active-filter = "F10"; root.filter-changed("F10"); } }
                 }
             }
 
-            // View Content Switcher
-            if root.active-nav == 0 : GridLayout {
+            // TAB 0: HOME
+            if root.active-tab == 0 : GridLayout {
                 spacing: 16px;
                 Row {
                     WorkshopCard {
-                        title: "🩺 1. INPA Diagnostics & Live Gauges";
-                        badge: "3,703 Scripts";
+                        icon-title: "🩺 1. Diagnose & Live Gauges (INPA / INPA64)";
+                        badge-text: "3,703 Modules";
                         badge-color: #10b981;
-                        desc: "Read & clear DTC fault memories (FS_LESEN / FS_LOESCHEN), stream high-rate digital & analog engine telemetry, and test actuators.";
-                        btn-label: "Open INPA Diagnostics ➔";
-                        action => { root.active-nav = 1; }
+                        description: "Read & clear DTC fault memories (FS_LESEN / FS_LOESCHEN), watch live analog gauges at 20Hz, and run activations via 64-bit api64.dll.";
+                        button-label: "Open INPA Diagnostics ➔";
+                        action => { root.active-tab = 1; }
                     }
                     WorkshopCard {
-                        title: "🔑 2. NCS Expert Coding & Retrofits";
-                        badge: "3,189 FA Options";
+                        icon-title: "🔑 2. Customize Features & Retrofits (NCS Expert)";
+                        badge-text: "3,189 FA Codes";
                         badge-color: #3b82f6;
-                        desc: "Visual FSW_PSW parameter editor with plain-English descriptions, 1-click toggle between aktiv / nicht_aktiv, and instant Vehicle Order (FA) decoding.";
-                        btn-label: "Open NCS Expert ➔";
-                        action => { root.active-nav = 2; }
+                        description: "Toggle comfort coding parameters (aktiv / nicht_aktiv) with plain-English descriptions, build FSW_PSW.MAN, and decode Vehicle Order (FA).";
+                        button-label: "Open NCS Feature Coder ➔";
+                        action => { root.active-tab = 2; }
                     }
                 }
                 Row {
                     WorkshopCard {
-                        title: "⚡ 3. WinKFP Comfort ZB Finder";
-                        badge: "716 Families";
+                        icon-title: "⚡ 3. ECU Software Updates (WinKFP Comfort)";
+                        badge-text: "716 ECU Families";
                         badge-color: #f59e0b;
-                        desc: "Enter any 7-digit BMW part number to resolve the full .HIS chain to the newest flash file (.0pa/.0da) with 0xF7 verification.";
-                        btn-label: "Open WinKFP Finder ➔";
-                        action => { root.active-nav = 3; }
+                        description: "Enter any 7-digit ZB part number to automatically trace the official BMW .HIS update chain to the newest .0pa/.0da firmware with checksum check.";
+                        button-label: "Open WinKFP Updates ➔";
+                        action => { root.active-tab = 3; }
                     }
                     WorkshopCard {
-                        title: "🛠 4. Tool32 & EDIABAS Jobs";
-                        badge: "2,805 .PRG Files";
+                        icon-title: "🛠 4. Direct ECU Jobs & Factory Tools (Tool32)";
+                        badge-text: "2,805 .PRG Files";
                         badge-color: #a855f7;
-                        desc: "Execute factory SGBD routines directly through 64-bit api64.dll. Disassemble bytecode, read EEPROM memory, and clear adaptations.";
-                        btn-label: "Open Tool32 ➔";
-                        action => { root.active-nav = 4; }
+                        description: "Browse 2,185+ EDIABAS SGBD files, disassemble hidden jobs in <5ms, execute 1-click factory routines, and inspect raw responses.";
+                        button-label: "Open Tool32 Workbench ➔";
+                        action => { root.active-tab = 4; }
                     }
                 }
             }
 
-            if root.active-nav == 1 : Rectangle {
-                background: #131926;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #283548;
+            // TAB 1: INPA DIAGNOSTICS & LIVE GAUGES
+            if root.active-tab == 1 : VerticalLayout {
+                spacing: 14px;
 
-                VerticalLayout {
-                    padding: 18px;
-                    spacing: 14px;
-                    Text {
-                        text: "🩺 INPA Diagnostics & Script Runner";
-                        font-size: 16px;
-                        font-weight: 700;
-                        color: #ffffff;
+                // Live Gauges Dashboard Grid
+                GridLayout {
+                    spacing: 12px;
+                    Row {
+                        MiniGauge {
+                            label: "ENGINE SPEED (RPM)";
+                            value-text: Math.round(root.live-rpm) + " RPM";
+                            progress: root.live-rpm / 7000.0;
+                            bar-color: root.live-rpm > 6000.0 ? #ef4444 : (root.live-rpm > 4500.0 ? #f59e0b : #10b981);
+                        }
+                        MiniGauge {
+                            label: "VEHICLE SPEED";
+                            value-text: Math.round(root.live-speed) + " km/h";
+                            progress: root.live-speed / 260.0;
+                            bar-color: #3b82f6;
+                        }
+                        MiniGauge {
+                            label: "COOLANT TEMPERATURE";
+                            value-text: Math.round(root.live-coolant) + " °C";
+                            progress: (root.live-coolant - 40.0) / 80.0;
+                            bar-color: root.live-coolant > 105.0 ? #ef4444 : #10b981;
+                        }
                     }
+                    Row {
+                        MiniGauge {
+                            label: "BATTERY VOLTAGE";
+                            value-text: root.live-batt + " V";
+                            progress: (root.live-batt - 10.0) / 5.0;
+                            bar-color: root.live-batt < 12.0 ? #ef4444 : #10b981;
+                        }
+                        MiniGauge {
+                            label: "THROTTLE POSITION (TPS)";
+                            value-text: Math.round(root.live-throttle) + " %";
+                            progress: root.live-throttle / 100.0;
+                            bar-color: #8b5cf6;
+                        }
+                        MiniGauge {
+                            label: "BRAKE PRESSURE";
+                            value-text: Math.round(root.live-brake-press) + " bar";
+                            progress: root.live-brake-press / 100.0;
+                            bar-color: #ec4899;
+                        }
+                    }
+                }
+
+                // INPA Control Strip
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
                     HorizontalLayout {
+                        padding: 14px;
                         spacing: 12px;
-                        LineEdit {
-                            placeholder-text: "Filter diagnostic scripts (.IPO / .IPS)...";
-                            text <=> root.inpa-search;
-                        }
-                        Button {
-                            text: "Read Faults (FS_LESEN)";
-                            primary: true;
-                            clicked => { root.launch-inpa-job("FS_LESEN"); }
-                        }
-                        Button {
-                            text: "Clear Faults (FS_LOESCHEN)";
-                            clicked => { root.launch-inpa-job("FS_LOESCHEN"); }
-                        }
-                    }
-                    Rectangle {
-                        background: #0b0f19;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #1e293b;
+                        alignment: space-between;
+
                         HorizontalLayout {
-                            padding: 16px;
+                            spacing: 10px;
+                            Button {
+                                text: root.live-polling ? "⏹ Stop Live Gauges" : "▶ Start Live Gauges (20Hz)";
+                                primary: true;
+                                clicked => { root.toggle-live-polling(); }
+                            }
+                            Button {
+                                text: "Read Fault Codes (FS_LESEN)";
+                                clicked => { root.execute-inpa-job("FS_LESEN"); }
+                            }
+                            Button {
+                                text: "Clear Fault Codes (FS_LOESCHEN)";
+                                clicked => { root.execute-inpa-job("FS_LOESCHEN"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
                             Text {
-                                text: "Showing diagnostic scripts for chassis " + root.active-chassis + " • Select a job or click Read Faults to execute via api64.dll";
+                                text: "Target SGBD:";
                                 font-size: 12px;
-                                color: #64748b;
+                                color: #94a3b8;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                width: 140px;
+                                text <=> root.live-target-sgbd;
                             }
                         }
                     }
                 }
             }
 
-            if root.active-nav == 2 : Rectangle {
-                background: #131926;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #283548;
+            // TAB 2: NCS EXPERT CODING & FA
+            if root.active-tab == 2 : VerticalLayout {
+                spacing: 14px;
 
-                VerticalLayout {
-                    padding: 18px;
-                    spacing: 14px;
-                    Text {
-                        text: "🔑 NCS Expert Visual FSW_PSW Editor";
-                        font-size: 16px;
-                        font-weight: 700;
-                        color: #ffffff;
-                    }
-                    HorizontalLayout {
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    VerticalLayout {
+                        padding: 16px;
                         spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Vehicle Order (FA) & Coding String";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: #ffffff;
+                            }
+                            Text {
+                                text: "Chassis: " + root.active-filter;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #3b82f6;
+                            }
+                        }
+
                         LineEdit {
-                            placeholder-text: "Search coding parameter (e.g. DRL, KOMBI, BC)...";
-                            text <=> root.ncs-search;
+                            text <=> root.ncs-fa-str;
                         }
-                        Button {
-                            text: "Load FSW_PSW.TRC";
-                            primary: true;
-                            clicked => { root.read-fsw-psw(); }
-                        }
-                        Button {
-                            text: "Save to FSW_PSW.MAN";
-                            clicked => { root.write-fsw-man(); }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            LineEdit {
+                                placeholder-text: "Filter FSW_PSW parameters (e.g. DRL, KOMBI, BC)...";
+                                text <=> root.ncs-search;
+                            }
+                            Button {
+                                text: "Save to FSW_PSW.MAN";
+                                primary: true;
+                                clicked => { root.save-fsw-man(); }
+                            }
                         }
                     }
-                    Rectangle {
-                        background: #0b0f19;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #1e293b;
-                        HorizontalLayout {
-                            padding: 16px;
+                }
+
+                // Interactive Parameter Card
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    HorizontalLayout {
+                        padding: 18px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            spacing: 4px;
                             Text {
-                                text: "WORK directory: C:\\NCSEXPER\\WORK • Ready to parse and edit module trace files without corrupting German syntax.";
+                                text: root.ncs-param-title;
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: #ffffff;
+                            }
+                            Text {
+                                text: "Key: " + root.ncs-param-key + " • Module: ALSZ / LCM";
                                 font-size: 12px;
-                                color: #64748b;
+                                color: #94a3b8;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                background: root.ncs-param-active ? #10b981.transparentize(0.85) : #64748b.transparentize(0.85);
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: root.ncs-param-active ? #10b981 : #64748b;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    Text {
+                                        text: root.ncs-param-active ? "aktiv" : "nicht_aktiv";
+                                        font-size: 13px;
+                                        font-weight: 800;
+                                        color: root.ncs-param-active ? #10b981 : #94a3b8;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Button {
+                                text: "Toggle Value";
+                                clicked => { root.toggle-ncs-parameter(); }
                             }
                         }
                     }
                 }
             }
 
-            if root.active-nav == 3 : Rectangle {
-                background: #131926;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #283548;
+            // TAB 3: WINKFP COMFORT ZB RESOLVER
+            if root.active-tab == 3 : VerticalLayout {
+                spacing: 14px;
 
-                VerticalLayout {
-                    padding: 18px;
-                    spacing: 14px;
-                    Text {
-                        text: "⚡ WinKFP Comfort Mode ZB-Number Update Resolver";
-                        font-size: 16px;
-                        font-weight: 700;
-                        color: #ffffff;
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        LineEdit {
-                            placeholder-text: "Enter 7-digit ZB number (e.g. 7545678)...";
-                            text <=> root.winkfp-input-zb;
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        Text {
+                            text: "⚡ WinKFP Comfort Mode ZB Update Resolver";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: #ffffff;
                         }
-                        Button {
-                            text: "Trace .HIS Update Chain";
-                            primary: true;
-                            clicked => { root.resolve-zb(root.winkfp-input-zb); }
-                        }
-                    }
-                    Rectangle {
-                        background: #0b0f19;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #1e293b;
+
                         HorizontalLayout {
-                            padding: 16px;
-                            Text {
-                                text: root.winkfp-resolved-path != "" ? root.winkfp-resolved-path : "Enter your ECU part number above to find the latest valid BMW firmware update.";
-                                font-size: 12px;
-                                color: root.winkfp-resolved-path != "" ? #10b981 : #64748b;
-                                wrap: word-wrap;
+                            spacing: 12px;
+                            LineEdit {
+                                placeholder-text: "Enter 7-digit ZB number (e.g. 7545678)...";
+                                text <=> root.winkfp-input-zb;
+                            }
+                            Button {
+                                text: "Trace .HIS Update Chain";
+                                primary: true;
+                                clicked => { root.resolve-winkfp-zb(root.winkfp-input-zb); }
+                            }
+                        }
+
+                        Rectangle {
+                            background: #0b0f19;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #1e293b;
+                            HorizontalLayout {
+                                padding: 16px;
+                                Text {
+                                    text: root.winkfp-result-text;
+                                    font-size: 13px;
+                                    color: #10b981;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
                 }
             }
 
-            if root.active-nav == 4 : Rectangle {
-                background: #131926;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #283548;
+            // TAB 4: TOOL32 & DIRECT PRG EXECUTION
+            if root.active-tab == 4 : VerticalLayout {
+                spacing: 14px;
 
-                VerticalLayout {
-                    padding: 18px;
-                    spacing: 14px;
-                    Text {
-                        text: "🛠 Tool32 & EDIABAS Direct PRG Execution";
-                        font-size: 16px;
-                        font-weight: 700;
-                        color: #ffffff;
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        LineEdit {
-                            placeholder-text: "Filter 2,805 .PRG files (e.g. D_0012, MS430DS0, EWS3)...";
-                            text <=> root.tool32-search;
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        Text {
+                            text: "🛠 Tool32 Direct SGBD PRG Execution";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: #ffffff;
                         }
-                        Button {
-                            text: "Execute Job (IDENT)";
-                            primary: true;
-                            clicked => { root.run-prg-job("MS430DS0", "IDENT"); }
-                        }
-                    }
-                    Rectangle {
-                        background: #0b0f19;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #1e293b;
+
                         HorizontalLayout {
-                            padding: 16px;
-                            Text {
-                                text: "EDIABAS directory: C:\\EDIABAS\\ECU • 2,805 SGBD binaries available for low-level engineering commands.";
-                                font-size: 12px;
-                                color: #64748b;
+                            spacing: 10px;
+                            LineEdit {
+                                width: 180px;
+                                placeholder-text: "SGBD (.PRG)";
+                                text <=> root.tool32-prg-name;
+                            }
+                            LineEdit {
+                                width: 220px;
+                                placeholder-text: "Job Name (e.g. IDENT)";
+                                text <=> root.tool32-job-name;
+                            }
+                            LineEdit {
+                                placeholder-text: "Job Arguments (optional)";
+                                text <=> root.tool32-job-arg;
+                            }
+                            Button {
+                                text: "Execute Job";
+                                primary: true;
+                                clicked => { root.execute-tool32-job(root.tool32-prg-name, root.tool32-job-name, root.tool32-job-arg); }
+                            }
+                        }
+
+                        Rectangle {
+                            background: #0b0f19;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #1e293b;
+                            HorizontalLayout {
+                                padding: 16px;
+                                Text {
+                                    text: root.tool32-output-log;
+                                    font-size: 12px;
+                                    font-family: "Consolas";
+                                    color: #cbd5e1;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
@@ -482,18 +695,18 @@ export component BimmerDeskWindow inherits Window {
                     padding-bottom: 8px;
                     alignment: space-between;
                     Text {
-                        text: root.status-msg;
+                        text: root.status-text;
                         font-size: 11px;
                         color: #94a3b8;
                     }
                     Text {
-                        text: "BimmerDesk 64 v2.0 • 64-Bit api64.dll • Slint Retained Mode";
+                        text: "BMW Bavarian Apex Suite v3.0 • Slint Retained Engine";
                         font-size: 11px;
-                        color: #64748b;
+                        font-weight: 700;
+                        color: #3b82f6;
                     }
                 }
             }
         }
     }
 }
-
