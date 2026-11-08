@@ -298,8 +298,8 @@ fn main() {
                     app.set_live_throttle(throttle);
                     app.set_live_brake_press(brake);
                 }
-            } else {
-                // Read Live KL30 & KL15 directly from EDIABAS API
+            } else if active {
+                // Read Live KL30 & KL15 directly from EDIABAS API only when live polling is enabled
                 let sgbd = sgbd_handle.lock().map(|g| g.clone()).unwrap_or_else(|_| "ms430ds0".into());
                 let resp = api64::execute_api64_job(&sgbd, "STATUS_LESEN", "", false);
                 for f in &resp.fields {
@@ -310,11 +310,11 @@ fn main() {
                             app.set_live_batt(num);
                             app.set_voltage_text(format!("{:.2}V (Normal)", num).into());
                             app.set_ignition_on(num > 11.5);
-                        } else if active && (name.contains("DREHZAHL") || name.contains("RPM")) {
+                        } else if name.contains("DREHZAHL") || name.contains("RPM") {
                             app.set_live_rpm(num);
-                        } else if active && (name.contains("GESCHWINDIGKEIT") || name.contains("SPEED")) {
+                        } else if name.contains("GESCHWINDIGKEIT") || name.contains("SPEED") {
                             app.set_live_speed(num);
-                        } else if active && (name.contains("KUEHL") || name.contains("TEMP")) {
+                        } else if name.contains("KUEHL") || name.contains("TEMP") {
                             app.set_live_coolant(num);
                         }
                     }
@@ -337,29 +337,77 @@ fn main() {
     });
 
     // NCS Expert Coding callbacks
+    let ncs_ws = Arc::new(ncs_cabd::NcsCabdWorkspace::load());
+
     let app_weak = app.as_weak();
     app.on_toggle_ncs_parameter(move || {
         if let Some(app) = app_weak.upgrade() {
             let cur = app.get_ncs_param_active();
             let next = !cur;
+            let key = app.get_ncs_param_key();
             app.set_ncs_param_active(next);
-            app.set_status_text(format!("Set TAGFAHRLICHT_ECE => {}", if next { "aktiv" } else { "nicht_aktiv" }).into());
+            app.set_status_text(format!("Set {} => {}", key, if next { "aktiv" } else { "nicht_aktiv" }).into());
+        }
+    });
+
+    let ncs_ws_decode = Arc::clone(&ncs_ws);
+    let app_weak = app.as_weak();
+    app.on_decode_fa(move |fa_str| {
+        let tokens = ncs_ws_decode.decode_fa_string(&fa_str);
+        let preview: Vec<String> = tokens
+            .iter()
+            .take(6)
+            .map(|t| format!("{} ({})", t.raw_token, t.description_en))
+            .collect();
+        let summary = if tokens.is_empty() {
+            "Decoded FA: Empty or unrecognized Vehicle Order string.".to_string()
+        } else {
+            format!(
+                "Decoded FA ({} tokens): {}",
+                tokens.len(),
+                preview.join(" • ")
+            )
+        };
+        if let Some(app) = app_weak.upgrade() {
+            app.set_ncs_fa_summary(summary.into());
+            app.set_status_text(format!("Decoded Vehicle Order (FA): {} tokens identified", tokens.len()).into());
+        }
+    });
+
+    let ncs_ws_filter = Arc::clone(&ncs_ws);
+    let app_weak = app.as_weak();
+    app.on_filter_ncs_params(move |query| {
+        let q = query.trim().to_lowercase();
+        if let Some(app) = app_weak.upgrade() {
+            if let Some(found) = ncs_ws_filter.fsw_psw_params.iter().find(|p| {
+                q.is_empty()
+                    || p.fsw_name.to_lowercase().contains(&q)
+                    || p.english_description.to_lowercase().contains(&q)
+            }) {
+                app.set_ncs_param_key(found.fsw_name.clone().into());
+                app.set_ncs_param_title(found.english_description.clone().into());
+                app.set_ncs_param_active(!found.psw_value.contains("nicht_aktiv"));
+            }
         }
     });
 
     let app_weak = app.as_weak();
     app.on_save_fsw_man(move || {
-        let dummy_param = ncs_cabd::FswPswParameter {
-            fsw_name: "TAGFAHRLICHT_ECE".into(),
-            english_description: "Daytime Running Lights (ECE Standard)".into(),
-            psw_value: "aktiv".into(),
-            modified: true,
-        };
-        let man_path = r"C:\NCSEXPER\WORK\FSW_PSW.MAN";
-        let res = ncs_cabd::save_fsw_psw_man(man_path, &[dummy_param]);
         if let Some(app) = app_weak.upgrade() {
+            let key = app.get_ncs_param_key().to_string();
+            let title = app.get_ncs_param_title().to_string();
+            let active = app.get_ncs_param_active();
+            let param = ncs_cabd::FswPswParameter {
+                fsw_name: if key.is_empty() { "TAGFAHRLICHT_ECE".into() } else { key },
+                english_description: title,
+                psw_value: if active { "aktiv".into() } else { "nicht_aktiv".into() },
+                modified: true,
+            };
+            let ncsexper_dir = paths_config::BimmerDeskPaths::global().ncsexper_dir;
+            let man_path = format!(r"{}\WORK\FSW_PSW.MAN", ncsexper_dir.trim_end_matches(['\\', '/']));
+            let res = ncs_cabd::save_fsw_psw_man(&man_path, &[param]);
             match res {
-                Ok(path) => app.set_status_text(format!("Saved FSW_PSW.MAN to {}", path).into()),
+                Ok(path) => app.set_status_text(format!("Saved FSW_PSW.MAN ({}) to {}", if active { "aktiv" } else { "nicht_aktiv" }, path).into()),
                 Err(e) => app.set_status_text(format!("Failed to write FSW_PSW.MAN: {}", e).into()),
             }
         }

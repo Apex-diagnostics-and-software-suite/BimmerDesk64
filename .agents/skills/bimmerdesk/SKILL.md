@@ -58,7 +58,7 @@ Selecting a series button in the header bar updates the entire application conte
 ## 3. Build & Deployment Commands
 
 ```powershell
-cd C:\Users\Diagnos\Documents\GitHub\BimmerDesk64
+cd C:\Users\Jawarens\Documents\GitHub\BimmerDesk64
 
 # Check syntax
 cargo check

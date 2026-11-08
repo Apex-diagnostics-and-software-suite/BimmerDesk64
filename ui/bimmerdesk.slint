@@ -1,5 +1,5 @@
 // BMW Bavarian Apex Studio & BimmerDesk Unified v3.0 — Slint UI Definition
-import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
 
 component NavPill inherits Rectangle {
     in property <string> label;
@@ -202,6 +202,7 @@ export component BimmerDeskWindow inherits Window {
     // NCS Expert Coding & FA
     in-out property <string> ncs-search: "";
     in-out property <string> ncs-fa-str: "E90_#0311&LCSW%0475*VB71$205$249$302$337$403$522$609$704";
+    in-out property <string> ncs-fa-summary: "Decoded FA: Series E90 • Build 03/2011 • Type VB71 • Color 0475 • Upholstery LCSW • 8 SA Options";
     in-out property <string> ncs-param-title: "DRL (Daytime Running Lights)";
     in-out property <string> ncs-param-key: "TAGFAHRLICHT_ECE";
     in-out property <bool> ncs-param-active: true;
@@ -223,6 +224,8 @@ export component BimmerDeskWindow inherits Window {
     callback job-selected(string);
     callback toggle-ncs-parameter();
     callback save-fsw-man();
+    callback decode-fa(string);
+    callback filter-ncs-params(string);
     callback resolve-winkfp-zb(string);
     callback execute-tool32-job(string, string, string);
     callback toggle-simulation();
@@ -358,7 +361,7 @@ export component BimmerDeskWindow inherits Window {
                     NavPill { label: "F15 (X3/X5/X6)"; is-active: root.active-filter == "F15"; clicked => { root.active-filter = "F15"; root.filter-changed("F15"); } }
                     
                     Text {
-                        text: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? "âš¡ ENET/DoIP UDS" : "ðŸ”Œ K+DCAN OBD";
+                        text: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? "⚡ ENET/DoIP UDS" : "🔌 K+DCAN OBD";
                         font-size: 11px;
                         font-weight: 700;
                         color: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? #10b981 : #3b82f6;
@@ -535,6 +538,24 @@ export component BimmerDeskWindow inherits Window {
                                 clicked => { root.job-selected("IDENT"); root.execute-selected-job(); }
                             }
                         }
+
+                        // Live Diagnostic & Fault Output Console directly on Tab 1
+                        Rectangle {
+                            background: #0b0f19;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #1e293b;
+                            HorizontalLayout {
+                                padding: 14px;
+                                Text {
+                                    text: root.tool32-output-log;
+                                    font-size: 12px;
+                                    font-family: "Consolas";
+                                    color: #cbd5e1;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -569,8 +590,23 @@ export component BimmerDeskWindow inherits Window {
                             }
                         }
 
-                        LineEdit {
-                            text <=> root.ncs-fa-str;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            LineEdit {
+                                text <=> root.ncs-fa-str;
+                                edited => { root.decode-fa(root.ncs-fa-str); }
+                            }
+                            Button {
+                                text: "Decode FA";
+                                clicked => { root.decode-fa(root.ncs-fa-str); }
+                            }
+                        }
+
+                        Text {
+                            text: root.ncs-fa-summary;
+                            font-size: 12px;
+                            color: #10b981;
+                            wrap: word-wrap;
                         }
 
                         HorizontalLayout {
@@ -578,6 +614,7 @@ export component BimmerDeskWindow inherits Window {
                             LineEdit {
                                 placeholder-text: "Filter FSW_PSW parameters (e.g. DRL, KOMBI, BC)...";
                                 text <=> root.ncs-search;
+                                edited => { root.filter-ncs-params(root.ncs-search); }
                             }
                             Button {
                                 text: "Save to FSW_PSW.MAN";
@@ -783,6 +820,277 @@ export component BimmerDeskWindow inherits Window {
                         font-size: 11px;
                         font-weight: 700;
                         color: #3b82f6;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct FolderCheckRow {
+    idx: int,
+    label: string,
+    path: string,
+    status-text: string,
+    status-color: color,
+    detail-note: string,
+    expected-hint: string,
+}
+
+export component BimmerDeskInstallerWindow inherits Window {
+    title: "BimmerDesk 64 Setup — BMW Folder Verification & Installer";
+    icon: @image-url("icon.png");
+    preferred-width: 820px;
+    preferred-height: 760px;
+    background: #0b0f19;
+
+    in-out property <string> install-dir: "C:\\EC-APPS\\Utils\\BimmerDesk64";
+    in-out property <string> verified-badge: "0 / 6 Verified";
+    in-out property <bool> all-verified: false;
+    in-out property <[FolderCheckRow]> folder-rows: [];
+    in-out property <bool> folders-confirmed: false;
+    in-out property <bool> create-desktop-shortcut: true;
+    in-out property <bool> create-start-menu-shortcut: true;
+    in-out property <bool> install-completed: false;
+    in-out property <string> status-log-text: "Welcome to BimmerDesk 64 Setup Wizard.\nPlease review the auto-detected BMW folders below, browse to adjust any path if needed, and check the confirmation box to install.";
+
+    callback auto-detect-folders();
+    callback browse-install-dir();
+    callback browse-folder-row(int);
+    callback folder-path-edited(int, string);
+    callback perform-install();
+    callback launch-installed-app();
+
+    ScrollView {
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+
+            // Header Banner
+            Rectangle {
+                background: #131926;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #283548;
+
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+                    Image {
+                        source: @image-url("icon.png");
+                        width: 42px;
+                        height: 42px;
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "BimmerDesk 64 v2.0 — Setup & BMW Folder Verification Wizard";
+                            font-size: 17px;
+                            font-weight: 800;
+                            color: #ffffff;
+                        }
+                        Text {
+                            text: "Checks your workstation for EDIABAS 64-Bit, INPA, INPA64, NCS Expert, WinKFP (NFS), and ISTA folders. Verify or browse each folder using the native file picker below.";
+                            font-size: 12px;
+                            color: #94a3b8;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // Install Destination Card
+            Rectangle {
+                background: #131926;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #283548;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "📦 BimmerDesk 64 Install Destination";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "🔄 Auto-Detect All Folders";
+                            clicked => { root.auto-detect-folders(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        LineEdit {
+                            text <=> root.install-dir;
+                        }
+                        Button {
+                            text: "📂 Browse...";
+                            clicked => { root.browse-install-dir(); }
+                        }
+                    }
+                }
+            }
+
+            // BMW Diagnostic & Coding Folders Card
+            Rectangle {
+                background: #131926;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #283548;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "🔍 Detected BMW Diagnostic & Coding Folders";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            background: (root.all-verified ? #10b981 : #3b82f6).transparentize(0.85);
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: root.all-verified ? #10b981 : #3b82f6;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                Text {
+                                    text: root.verified-badge;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: root.all-verified ? #10b981 : #3b82f6;
+                                }
+                            }
+                        }
+                    }
+
+                    for row in root.folder-rows : Rectangle {
+                        background: #0f172a;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #1e293b;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: row.label;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: #ffffff;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row.status-text + " • " + row.detail-note;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: row.status-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    text: row.path;
+                                    edited(val) => { root.folder-path-edited(row.idx, val); }
+                                }
+                                Button {
+                                    text: "📂 Browse...";
+                                    clicked => { root.browse-folder-row(row.idx); }
+                                }
+                            }
+
+                            Text {
+                                text: row.expected-hint;
+                                font-size: 10px;
+                                color: #64748b;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Confirmation & Install Action Card
+            Rectangle {
+                background: #131926;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #283548;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    CheckBox {
+                        text: "✅ I have reviewed the BMW installation folders above and confirm they are correct.";
+                        checked <=> root.folders-confirmed;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 16px;
+                        CheckBox {
+                            text: "Create Desktop Shortcut (BimmerDesk 64.lnk)";
+                            checked <=> root.create-desktop-shortcut;
+                        }
+                        CheckBox {
+                            text: "Create Start Menu Shortcut";
+                            checked <=> root.create-start-menu-shortcut;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Button {
+                            text: "🚀 Confirm Folders & Install BimmerDesk 64";
+                            primary: true;
+                            enabled: root.folders-confirmed;
+                            clicked => { root.perform-install(); }
+                        }
+                        if root.install-completed : Button {
+                            text: "⚡ Launch BimmerDesk 64 Now";
+                            clicked => { root.launch-installed-app(); }
+                        }
+                    }
+
+                    if !root.folders-confirmed : Text {
+                        text: "☝ Please check the confirmation box above once you have verified the folder paths.";
+                        font-size: 11px;
+                        color: #f59e0b;
+                    }
+
+                    Rectangle {
+                        background: #0b0f19;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #1e293b;
+                        HorizontalLayout {
+                            padding: 12px;
+                            Text {
+                                text: root.status-log-text;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                color: #cbd5e1;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                 }
             }

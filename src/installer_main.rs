@@ -2,7 +2,8 @@
 
 //! **BimmerDesk 64 — Standalone Setup & Folder Verification Wizard (`BimmerDesk-Setup.exe`)**
 //!
-//! - Automatically scans the PC for `EDIABAS`, `INPA`, `INPA64`, `NCSEXPER`, and `NFS (WinKFP)`.
+//! Pure 64-Bit Slint UI installer & BMW diagnostic folder verifier:
+//! - Automatically scans the PC for `EDIABAS`, `INPA`, `INPA64`, `NCSEXPER`, `NFS (WinKFP)`, and `ISTA`.
 //! - Displays live validation badges (`🟢 Found & Valid` vs `🟡 Not Found`) for every directory.
 //! - Provides modern Windows 10/11 Explorer folder browsing (`rfd::FileDialog::new().pick_folder()`)
 //!   on every folder row.
@@ -11,176 +12,27 @@
 //!   and writes `uninstall_bimmerdesk.bat`.
 
 mod paths_config;
-mod theme;
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, ScrollArea, Stroke};
 use paths_config::BimmerDeskPaths;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use theme::{
-    apply_fluent_theme, fluent_card, render_m_stripe, status_badge, workshop_guide_banner,
-    COLOR_ACCENT_HOVER, COLOR_CARD_BORDER, COLOR_SUCCESS, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
-    COLOR_TEXT_SECONDARY, COLOR_WARNING,
-};
+use std::sync::{Arc, Mutex};
+
+slint::include_modules!();
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-struct BimmerDeskInstallerApp {
-    paths: BimmerDeskPaths,
-    create_desktop_shortcut: bool,
-    create_start_menu_shortcut: bool,
-    install_completed: bool,
-    installed_exe_path: String,
-    status_log: Vec<String>,
-}
-
-impl BimmerDeskInstallerApp {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let paths = BimmerDeskPaths::load_or_detect();
-        Self {
-            paths,
-            create_desktop_shortcut: true,
-            create_start_menu_shortcut: true,
-            install_completed: false,
-            installed_exe_path: String::new(),
-            status_log: vec![
-                "Welcome to BimmerDesk 64 Setup Wizard.".into(),
-                "Please review the auto-detected BMW folders below, browse to adjust any path if needed, and check the confirmation box to install.".into(),
-            ],
+fn browse_folder(title: &str, current: &str) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new().set_title(title);
+    if Path::new(current).exists() {
+        dlg = dlg.set_directory(current);
+    } else if let Some(parent) = Path::new(current).parent() {
+        if parent.exists() {
+            dlg = dlg.set_directory(parent);
         }
     }
-
-    fn browse_folder(title: &str, current: &str) -> Option<String> {
-        let mut dlg = rfd::FileDialog::new().set_title(title);
-        if Path::new(current).exists() {
-            dlg = dlg.set_directory(current);
-        } else if let Some(parent) = Path::new(current).parent() {
-            if parent.exists() {
-                dlg = dlg.set_directory(parent);
-            }
-        }
-        dlg.pick_folder().map(|p| p.to_string_lossy().into_owned())
-    }
-
-    fn perform_installation(&mut self) {
-        self.status_log.clear();
-        self.paths.folders_confirmed = true;
-
-        let target_dir = Path::new(&self.paths.install_dir);
-        if let Err(e) = std::fs::create_dir_all(target_dir) {
-            self.status_log.push(format!(
-                "❌ Failed to create install folder '{}': {e}",
-                self.paths.install_dir
-            ));
-            return;
-        }
-        self.status_log.push(format!(
-            "✔ Created installation directory: {}",
-            self.paths.install_dir
-        ));
-
-        // Save verified folder paths to bimmerdesk_paths.json
-        match BimmerDeskPaths::update_global(self.paths.clone()) {
-            Ok(cfg_file) => self
-                .status_log
-                .push(format!("✔ Saved verified folder configuration to: {cfg_file}")),
-            Err(e) => self
-                .status_log
-                .push(format!("⚠ Could not write global config: {e}")),
-        }
-
-        // Locate BimmerDesk.exe next to BimmerDesk-Setup.exe or current working directory
-        let dest_exe = target_dir.join("BimmerDesk.exe");
-        let mut copied_bin = false;
-
-        let mut source_candidates = Vec::new();
-        if let Ok(cur_exe) = std::env::current_exe() {
-            if let Some(parent) = cur_exe.parent() {
-                source_candidates.push(parent.join("BimmerDesk.exe"));
-                source_candidates.push(parent.join("apex-ediabas-studio.exe"));
-            }
-        }
-        source_candidates.push(std::path::PathBuf::from("BimmerDesk.exe"));
-        source_candidates.push(std::path::PathBuf::from(r"target\release\BimmerDesk.exe"));
-
-        for src in &source_candidates {
-            if src.exists() {
-                if std::fs::copy(src, &dest_exe).is_ok() {
-                    copied_bin = true;
-                    self.status_log.push(format!(
-                        "✔ Installed 64-bit application binary: {}",
-                        dest_exe.display()
-                    ));
-                    break;
-                }
-            }
-        }
-
-        if !copied_bin {
-            if let Ok(cur_exe) = std::env::current_exe() {
-                let _ = std::fs::copy(&cur_exe, &dest_exe);
-                self.status_log.push(format!(
-                    "✔ Placed binary at: {}",
-                    dest_exe.display()
-                ));
-            }
-        }
-
-        // Write launch_bimmerdesk.bat and uninstall_bimmerdesk.bat
-        let launcher_bat = target_dir.join("launch_bimmerdesk.bat");
-        let launcher_content = format!(
-            "@echo off\r\ntitle BimmerDesk 64 v1.1.0\r\nset \"PATH={}\\BIN;%PATH%\"\r\nstart \"\" \"%~dp0BimmerDesk.exe\"\r\n",
-            self.paths.ediabas_dir
-        );
-        let _ = std::fs::write(&launcher_bat, launcher_content);
-
-        let uninstall_bat = target_dir.join("uninstall_bimmerdesk.bat");
-        let uninstall_content = format!(
-            "@echo off\r\ntitle Uninstall BimmerDesk 64\r\ntaskkill /F /IM BimmerDesk.exe >nul 2>&1\r\ndel /F /Q \"%USERPROFILE%\\Desktop\\BimmerDesk 64.lnk\" >nul 2>&1\r\nrd /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\BimmerDesk 64\" >nul 2>&1\r\necho BimmerDesk 64 shortcuts removed.\r\n"
-        );
-        let _ = std::fs::write(&uninstall_bat, uninstall_content);
-        self.status_log
-            .push("✔ Created launch_bimmerdesk.bat and uninstall_bimmerdesk.bat".into());
-
-        // Create Desktop & Start Menu shortcuts silently via PowerShell WScript.Shell
-        let dest_exe_str = dest_exe.to_string_lossy().into_owned();
-        if self.create_desktop_shortcut {
-            if create_windows_shortcut(
-                "$env:USERPROFILE\\Desktop\\BimmerDesk 64.lnk",
-                &dest_exe_str,
-                &self.paths.install_dir,
-            ) {
-                self.status_log
-                    .push("✔ Created Desktop shortcut: BimmerDesk 64.lnk".into());
-            }
-        }
-
-        if self.create_start_menu_shortcut {
-            let start_dir = r"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\BimmerDesk 64";
-            let _ = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!("New-Item -ItemType Directory -Force -Path \"{start_dir}\" | Out-Null"),
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            if create_windows_shortcut(
-                &format!(r"{start_dir}\BimmerDesk 64.lnk"),
-                &dest_exe_str,
-                &self.paths.install_dir,
-            ) {
-                self.status_log
-                    .push("✔ Created Start Menu shortcut: BimmerDesk 64".into());
-            }
-        }
-
-        self.installed_exe_path = dest_exe_str;
-        self.install_completed = true;
-        self.status_log
-            .push("🎉 Installation Complete! You can now launch BimmerDesk 64.".into());
-    }
+    dlg.pick_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
 fn create_windows_shortcut(lnk_expr: &str, target_exe: &str, work_dir: &str) -> bool {
@@ -195,257 +47,270 @@ fn create_windows_shortcut(lnk_expr: &str, target_exe: &str, work_dir: &str) -> 
         .unwrap_or(false)
 }
 
-impl eframe::App for BimmerDeskInstallerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        apply_fluent_theme(ctx);
+fn sync_folder_rows_to_ui(win: &BimmerDeskInstallerWindow, paths: &BimmerDeskPaths) {
+    win.set_install_dir(paths.install_dir.clone().into());
+    let checks = paths.inspect_all_folders();
+    let valid_count = checks.iter().filter(|c| c.valid_contents).count();
+    win.set_verified_badge(format!("{valid_count} / {} Verified", checks.len()).into());
+    win.set_all_verified(valid_count == checks.len());
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            render_m_stripe(ui);
-            ui.add_space(8.0);
+    let mut rows: Vec<FolderCheckRow> = Vec::with_capacity(checks.len());
+    for (idx, chk) in checks.iter().enumerate() {
+        let (status_text, status_color) = if chk.valid_contents {
+            ("🟢 Found & Valid", slint::Color::from_rgb_u8(16, 185, 129))
+        } else if chk.exists {
+            ("🟡 Folder Exists (Partial)", slint::Color::from_rgb_u8(245, 158, 11))
+        } else {
+            ("🟡 Not Found (Simulation OK)", slint::Color::from_rgb_u8(245, 158, 11))
+        };
 
-            workshop_guide_banner(
-                ui,
-                "⚙",
-                "BimmerDesk 64 v1.1.0 — Setup & BMW Folder Verification Wizard",
-                "Checks your workstation for EDIABAS 64-Bit, INPA, INPA64, NCS Expert, and WinKFP (NFS) folders. Verify or browse each folder using the modern file picker below.",
-                &[
-                    "1. Review Auto-Detected Folders",
-                    "2. Click Browse to Adjust Any Path",
-                    "3. Confirm Folders & Click Install",
-                ],
-            );
-            ui.add_space(10.0);
-
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Destination Folder Card
-                    fluent_card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("📦 BimmerDesk 64 Install Destination")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            if ui.small_button("🔄 Auto-Detect All Folders").clicked() {
-                                self.paths = BimmerDeskPaths::auto_detect();
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.paths.install_dir)
-                                    .desired_width(470.0),
-                            );
-                            if ui.button("📂 Browse...").clicked() {
-                                if let Some(picked) = Self::browse_folder(
-                                    "Select BimmerDesk 64 Install Folder",
-                                    &self.paths.install_dir,
-                                ) {
-                                    self.paths.install_dir = picked;
-                                }
-                            }
-                        });
-                    });
-
-                    ui.add_space(10.0);
-
-                    // BMW Factory Folders Verification Card
-                    fluent_card(ui, |ui| {
-                        let checks = self.paths.inspect_all_folders();
-                        let valid_count = checks.iter().filter(|c| c.valid_contents).count();
-
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("🔍 Detected BMW Diagnostic & Coding Folders")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            status_badge(
-                                ui,
-                                &format!("{valid_count} / 5 Verified"),
-                                if valid_count == 5 {
-                                    COLOR_SUCCESS
-                                } else {
-                                    COLOR_ACCENT_HOVER
-                                },
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        for (idx, chk) in checks.iter().enumerate() {
-                            egui::Frame::NONE
-                                .fill(Color32::from_rgb(20, 24, 34))
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if chk.valid_contents {
-                                        COLOR_SUCCESS.gamma_multiply(0.55)
-                                    } else {
-                                        COLOR_CARD_BORDER
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(chk.label)
-                                                .size(13.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        );
-                                        if chk.valid_contents {
-                                            status_badge(ui, "🟢 Found & Valid", COLOR_SUCCESS);
-                                        } else if chk.exists {
-                                            status_badge(
-                                                ui,
-                                                "🟡 Folder Exists (Partial)",
-                                                COLOR_WARNING,
-                                            );
-                                        } else {
-                                            status_badge(
-                                                ui,
-                                                "🟡 Not Found (Simulation OK)",
-                                                COLOR_WARNING,
-                                            );
-                                        }
-                                        ui.label(
-                                            RichText::new(&chk.detail_note)
-                                                .size(11.0)
-                                                .color(COLOR_TEXT_SECONDARY),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        let target_ref = match idx {
-                                            0 => &mut self.paths.ediabas_dir,
-                                            1 => &mut self.paths.inpa_dir,
-                                            2 => &mut self.paths.inpa64_dir,
-                                            3 => &mut self.paths.ncsexper_dir,
-                                            _ => &mut self.paths.nfs_winkfp_dir,
-                                        };
-                                        ui.add(
-                                            egui::TextEdit::singleline(target_ref)
-                                                .desired_width(470.0),
-                                        );
-                                        if ui.button("📂 Browse...").clicked() {
-                                            let cur = target_ref.clone();
-                                            if let Some(picked) =
-                                                Self::browse_folder(chk.label, &cur)
-                                            {
-                                                *target_ref = picked;
-                                            }
-                                        }
-                                    });
-                                    ui.label(
-                                        RichText::new(chk.expected_hint)
-                                            .size(10.5)
-                                            .color(COLOR_TEXT_MUTED),
-                                    );
-                                });
-                            ui.add_space(6.0);
-                        }
-                    });
-
-                    ui.add_space(10.0);
-
-                    // Confirmation & Install Action Card
-                    fluent_card(ui, |ui| {
-                        ui.checkbox(
-                            &mut self.paths.folders_confirmed,
-                            RichText::new(
-                                "✅ I have reviewed the BMW installation folders above and confirm they are correct.",
-                            )
-                            .size(13.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.checkbox(
-                                &mut self.create_desktop_shortcut,
-                                "Create Desktop Shortcut (BimmerDesk 64.lnk)",
-                            );
-                            ui.checkbox(
-                                &mut self.create_start_menu_shortcut,
-                                "Create Start Menu Shortcut",
-                            );
-                        });
-                        ui.add_space(8.0);
-
-                        ui.horizontal(|ui| {
-                            let can_install = self.paths.folders_confirmed;
-                            if ui
-                                .add_enabled(
-                                    can_install,
-                                    egui::Button::new(
-                                        RichText::new("🚀 Confirm Folders & Install BimmerDesk 64")
-                                            .size(14.0)
-                                            .strong(),
-                                    )
-                                    .min_size(egui::vec2(310.0, 38.0)),
-                                )
-                                .clicked()
-                            {
-                                self.perform_installation();
-                            }
-
-                            if self.install_completed {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("⚡ Launch BimmerDesk 64 Now")
-                                                .size(14.0)
-                                                .strong()
-                                                .color(COLOR_SUCCESS),
-                                        )
-                                        .min_size(egui::vec2(230.0, 38.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    let _ = Command::new(&self.installed_exe_path).spawn();
-                                }
-                            }
-                        });
-
-                        if !self.paths.folders_confirmed {
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(
-                                    "☝ Please check the confirmation box above once you have verified the folder paths.",
-                                )
-                                .size(11.5)
-                                .color(COLOR_WARNING),
-                            );
-                        }
-
-                        ui.add_space(8.0);
-                        for line in &self.status_log {
-                            ui.label(
-                                RichText::new(line)
-                                    .size(11.5)
-                                    .color(COLOR_TEXT_PRIMARY),
-                            );
-                        }
-                    });
-                });
+        rows.push(FolderCheckRow {
+            idx: idx as i32,
+            label: chk.label.into(),
+            path: chk.path.clone().into(),
+            status_text: status_text.into(),
+            status_color,
+            detail_note: chk.detail_note.clone().into(),
+            expected_hint: chk.expected_hint.into(),
         });
+    }
+
+    win.set_folder_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+}
+
+fn update_path_by_index(paths: &mut BimmerDeskPaths, idx: i32, new_val: String) {
+    match idx {
+        0 => paths.ediabas_dir = new_val,
+        1 => paths.inpa_dir = new_val,
+        2 => paths.inpa64_dir = new_val,
+        3 => paths.ncsexper_dir = new_val,
+        4 => paths.nfs_winkfp_dir = new_val,
+        _ => paths.ista_dir = new_val,
     }
 }
 
-fn main() -> eframe::Result<()> {
+fn get_path_and_label_by_index(paths: &BimmerDeskPaths, idx: i32) -> (String, &'static str) {
+    let checks = paths.inspect_all_folders();
+    let i = (idx.max(0) as usize).min(checks.len().saturating_sub(1));
+    (checks[i].path.clone(), checks[i].label)
+}
+
+fn perform_installation(
+    paths: &mut BimmerDeskPaths,
+    create_desktop_shortcut: bool,
+    create_start_menu_shortcut: bool,
+) -> (Vec<String>, Option<String>) {
+    let mut status_log = Vec::new();
+    paths.folders_confirmed = true;
+
+    let target_dir = Path::new(&paths.install_dir);
+    if let Err(e) = std::fs::create_dir_all(target_dir) {
+        status_log.push(format!(
+            "❌ Failed to create install folder '{}': {e}",
+            paths.install_dir
+        ));
+        return (status_log, None);
+    }
+    status_log.push(format!(
+        "✔ Created installation directory: {}",
+        paths.install_dir
+    ));
+
+    match BimmerDeskPaths::update_global(paths.clone()) {
+        Ok(cfg_file) => status_log.push(format!(
+            "✔ Saved verified folder configuration to: {cfg_file}"
+        )),
+        Err(e) => status_log.push(format!("⚠ Could not write global config: {e}")),
+    }
+
+    let dest_exe = target_dir.join("BimmerDesk.exe");
+    let mut copied_bin = false;
+
+    let mut source_candidates = Vec::new();
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(parent) = cur_exe.parent() {
+            source_candidates.push(parent.join("BimmerDesk.exe"));
+            source_candidates.push(parent.join("apex-ediabas-studio.exe"));
+        }
+    }
+    source_candidates.push(std::path::PathBuf::from("BimmerDesk.exe"));
+    source_candidates.push(std::path::PathBuf::from(r"target\release\BimmerDesk.exe"));
+
+    for src in &source_candidates {
+        if src.exists() && std::fs::copy(src, &dest_exe).is_ok() {
+            copied_bin = true;
+            status_log.push(format!(
+                "✔ Installed 64-bit application binary: {}",
+                dest_exe.display()
+            ));
+            break;
+        }
+    }
+
+    if !copied_bin {
+        if let Ok(cur_exe) = std::env::current_exe() {
+            let _ = std::fs::copy(&cur_exe, &dest_exe);
+            status_log.push(format!("✔ Placed binary at: {}", dest_exe.display()));
+        }
+    }
+
+    let launcher_bat = target_dir.join("launch_bimmerdesk.bat");
+    let launcher_content = format!(
+        "@echo off\r\ntitle BimmerDesk 64 v2.0\r\nset \"PATH={}\\BIN;%PATH%\"\r\nstart \"\" \"%~dp0BimmerDesk.exe\"\r\n",
+        paths.ediabas_dir
+    );
+    let _ = std::fs::write(&launcher_bat, launcher_content);
+
+    let uninstall_bat = target_dir.join("uninstall_bimmerdesk.bat");
+    let uninstall_content = "@echo off\r\ntitle Uninstall BimmerDesk 64\r\ntaskkill /F /IM BimmerDesk.exe >nul 2>&1\r\ndel /F /Q \"%USERPROFILE%\\Desktop\\BimmerDesk 64.lnk\" >nul 2>&1\r\nrd /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\BimmerDesk 64\" >nul 2>&1\r\necho BimmerDesk 64 shortcuts removed.\r\n";
+    let _ = std::fs::write(&uninstall_bat, uninstall_content);
+    status_log.push("✔ Created launch_bimmerdesk.bat and uninstall_bimmerdesk.bat".into());
+
+    let dest_exe_str = dest_exe.to_string_lossy().into_owned();
+    if create_desktop_shortcut
+        && create_windows_shortcut(
+            "$env:USERPROFILE\\Desktop\\BimmerDesk 64.lnk",
+            &dest_exe_str,
+            &paths.install_dir,
+        )
+    {
+        status_log.push("✔ Created Desktop shortcut: BimmerDesk 64.lnk".into());
+    }
+
+    if create_start_menu_shortcut {
+        let start_dir = r"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\BimmerDesk 64";
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("New-Item -ItemType Directory -Force -Path \"{start_dir}\" | Out-Null"),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if create_windows_shortcut(
+            &format!(r"{start_dir}\BimmerDesk 64.lnk"),
+            &dest_exe_str,
+            &paths.install_dir,
+        ) {
+            status_log.push("✔ Created Start Menu shortcut: BimmerDesk 64".into());
+        }
+    }
+
+    status_log.push("🎉 Installation Complete! You can now launch BimmerDesk 64.".into());
+    (status_log, Some(dest_exe_str))
+}
+
+fn main() {
     env_logger::init();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("BimmerDesk 64 Setup — BMW Folder Verification & Installer")
-            .with_inner_size([740.0, 690.0])
-            .with_min_inner_size([680.0, 600.0]),
-        ..Default::default()
+    let win = match BimmerDeskInstallerWindow::new() {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("Failed to initialize Slint installer window: {e}");
+            return;
+        }
     };
-    eframe::run_native(
-        "BimmerDesk 64 Setup",
-        options,
-        Box::new(|cc| Ok(Box::new(BimmerDeskInstallerApp::new(cc)))),
-    )
+
+    let paths = Arc::new(Mutex::new(BimmerDeskPaths::load_or_detect()));
+    let installed_exe = Arc::new(Mutex::new(String::new()));
+
+    if let Ok(p) = paths.lock() {
+        win.set_folders_confirmed(p.folders_confirmed);
+        sync_folder_rows_to_ui(&win, &p);
+    }
+
+    // Auto-detect folders callback
+    let paths_auto = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_auto_detect_folders(move || {
+        let detected = BimmerDeskPaths::auto_detect();
+        if let Ok(mut p) = paths_auto.lock() {
+            *p = detected.clone();
+        }
+        if let Some(win) = win_weak.upgrade() {
+            sync_folder_rows_to_ui(&win, &detected);
+        }
+    });
+
+    // Browse install destination callback
+    let paths_dest = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_browse_install_dir(move || {
+        if let Some(win) = win_weak.upgrade() {
+            let cur = win.get_install_dir().to_string();
+            if let Some(picked) = browse_folder("Select BimmerDesk 64 Install Folder", &cur) {
+                if let Ok(mut p) = paths_dest.lock() {
+                    p.install_dir = picked.clone();
+                }
+                win.set_install_dir(picked.into());
+            }
+        }
+    });
+
+    // Browse specific BMW folder row callback
+    let paths_row = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_browse_folder_row(move |idx| {
+        let (cur_path, label) = paths_row
+            .lock()
+            .map(|p| get_path_and_label_by_index(&p, idx))
+            .unwrap_or_else(|_| (String::new(), "Select BMW Folder"));
+        if let Some(picked) = browse_folder(label, &cur_path) {
+            if let Ok(mut p) = paths_row.lock() {
+                update_path_by_index(&mut p, idx, picked);
+                if let Some(win) = win_weak.upgrade() {
+                    sync_folder_rows_to_ui(&win, &p);
+                }
+            }
+        }
+    });
+
+    // Folder path edited inline callback
+    let paths_edit = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_folder_path_edited(move |idx, val| {
+        if let Ok(mut p) = paths_edit.lock() {
+            update_path_by_index(&mut p, idx, val.to_string());
+            if let Some(win) = win_weak.upgrade() {
+                sync_folder_rows_to_ui(&win, &p);
+            }
+        }
+    });
+
+    // Perform installation callback
+    let paths_install = Arc::clone(&paths);
+    let installed_exe_set = Arc::clone(&installed_exe);
+    let win_weak = win.as_weak();
+    win.on_perform_install(move || {
+        if let Some(win) = win_weak.upgrade() {
+            let install_dir = win.get_install_dir().to_string();
+            let create_desktop = win.get_create_desktop_shortcut();
+            let create_start = win.get_create_start_menu_shortcut();
+
+            if let Ok(mut p) = paths_install.lock() {
+                p.install_dir = install_dir;
+                let (logs, exe_opt) = perform_installation(&mut p, create_desktop, create_start);
+                win.set_status_log_text(logs.join("\n").into());
+                if let Some(exe_path) = exe_opt {
+                    if let Ok(mut g) = installed_exe_set.lock() {
+                        *g = exe_path;
+                    }
+                    win.set_install_completed(true);
+                }
+            }
+        }
+    });
+
+    // Launch installed app callback
+    let installed_exe_launch = Arc::clone(&installed_exe);
+    win.on_launch_installed_app(move || {
+        if let Ok(exe_path) = installed_exe_launch.lock() {
+            if !exe_path.is_empty() {
+                let _ = Command::new(&*exe_path).spawn();
+            }
+        }
+    });
+
+    if let Err(e) = win.run() {
+        eprintln!("Slint installer event loop error: {e}");
+    }
 }
