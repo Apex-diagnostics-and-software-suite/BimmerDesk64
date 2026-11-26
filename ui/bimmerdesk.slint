@@ -152,9 +152,11 @@ export component BimmerDeskWindow inherits Window {
     icon: @image-url("icon.png");
     preferred-width: 1280px;
     preferred-height: 860px;
+    min-width: 1100px;
+    min-height: 700px;
     background: #0b0f19;
 
-    in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32, 5: Translator
+    in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32 & Factory Tools
     in-out property <string> active-filter: "E39";
     in-out property <string> status-text: "Ready — 64-Bit api64.dll Linked";
     in-out property <string> voltage-text: "12.60V (Normal)";
@@ -228,121 +230,134 @@ export component BimmerDeskWindow inherits Window {
     callback filter-ncs-params(string);
     callback resolve-winkfp-zb(string);
     callback execute-tool32-job(string, string, string);
+    callback launch-factory-tool(string);
     callback toggle-simulation();
 
-    ScrollView {
-        VerticalLayout {
-            padding: 20px;
-            spacing: 16px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
 
-            // Top Header Bar with Live KL30 & KL15
-            Rectangle {
-                background: #131926;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: #283548;
+        // Top Header Bar with Live KL30 & KL15 (Fixed Height)
+        Rectangle {
+            height: 72px;
+            background: #131926;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: #283548;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                alignment: space-between;
 
                 HorizontalLayout {
-                    padding: 16px;
-                    alignment: space-between;
-
-                    HorizontalLayout {
-                        spacing: 14px;
-                        Image {
-                            source: @image-url("icon.png");
-                            width: 44px;
-                            height: 44px;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            Text {
-                                text: "BimmerDesk 64 Professional";
-                                font-size: 20px;
-                                font-weight: 800;
-                                color: #ffffff;
-                            }
-                            Text {
-                                text: "v2.0 Workshop Desk • Native 64-Bit api64.dll • Dynamic Series Selectors • German Translator";
-                                font-size: 12px;
-                                color: #94a3b8;
-                            }
-                        }
+                    spacing: 14px;
+                    Image {
+                        source: @image-url("icon.png");
+                        width: 44px;
+                        height: 44px;
+                        vertical-alignment: center;
                     }
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        // Dynamic KL30 Battery Indicator
-                        Rectangle {
-                            background: #10b981.transparentize(0.85);
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: #10b981;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                Text {
-                                    text: "🟢 KL30: " + root.voltage-text;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: #10b981;
-                                }
-                            }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "BimmerDesk 64 Professional";
+                            font-size: 20px;
+                            font-weight: 800;
+                            color: #ffffff;
                         }
-
-                        // Dynamic KL15 Ignition Indicator
-                        Rectangle {
-                            background: root.ignition-on ? #10b981.transparentize(0.85) : #f59e0b.transparentize(0.85);
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: root.ignition-on ? #10b981 : #f59e0b;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                Text {
-                                    text: root.ignition-on ? "🟢 KL15: IGNITION ON" : "🟡 KL15: STANDBY";
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: root.ignition-on ? #10b981 : #f59e0b;
-                                }
-                            }
-                        }
-
-                        Button {
-                            text: root.is-simulated ? "Mode: SIMULATION" : "Mode: LIVE HARDWARE";
-                            clicked => { root.toggle-simulation(); }
+                        Text {
+                            text: "v2.0 Workshop Desk • Native 64-Bit api64.dll • Dynamic Series Selectors • Tool32 & NCS";
+                            font-size: 12px;
+                            color: #94a3b8;
                         }
                     }
                 }
-            }
-
-            // Main Navigation Pills
-            HorizontalLayout {
-                spacing: 8px;
-                NavPill { label: "🏠 Home & Car Selector"; is-active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                NavPill { label: "🩺 INPA Diagnostics & Live Gauges"; is-active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                NavPill { label: "⚡ WinKFP Comfort Updates (.HIS)"; is-active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-            }
-
-            // Chassis Filter Bar (visible on all tabs: Home, INPA, NCS, WinKFP, Tool32)
-            if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 3 || root.active-tab == 4 : Rectangle {
-                background: #131926;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #283548;
 
                 HorizontalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    spacing: 10px;
+                    alignment: center;
+                    // Dynamic KL30 Battery Indicator
+                    Rectangle {
+                        background: #10b981.transparentize(0.85);
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #10b981;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            Text {
+                                text: "🟢 KL30: " + root.voltage-text;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #10b981;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Dynamic KL15 Ignition Indicator
+                    Rectangle {
+                        background: root.ignition-on ? #10b981.transparentize(0.85) : #f59e0b.transparentize(0.85);
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: root.ignition-on ? #10b981 : #f59e0b;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            Text {
+                                text: root.ignition-on ? "🟢 KL15: IGNITION ON" : "🟡 KL15: STANDBY";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.ignition-on ? #10b981 : #f59e0b;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Button {
+                        text: root.is-simulated ? "Mode: SIMULATION" : "Mode: LIVE HARDWARE";
+                        clicked => { root.toggle-simulation(); }
+                    }
+                }
+            }
+        }
+
+        // Main Navigation Pills (Fixed Height)
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            NavPill { label: "🏠 Home & Car Selector"; is-active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+            NavPill { label: "🩺 INPA Diagnostics & Live Gauges"; is-active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+            NavPill { label: "🔑 NCS Expert Coding (FSW/PSW)"; is-active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+            NavPill { label: "⚡ WinKFP Comfort Updates (.HIS)"; is-active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+            NavPill { label: "🛠 Tool32 & Factory Tools"; is-active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+        }
+
+        // Chassis Filter Bar (Fixed Height, always visible across all tabs)
+        Rectangle {
+            height: 44px;
+            background: #131926;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #283548;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: center;
                     Text {
                         text: "BMW Series:";
-                        font-size: 13px;
+                        font-size: 12px;
                         font-weight: 700;
                         color: #ffffff;
                         vertical-alignment: center;
@@ -359,16 +374,29 @@ export component BimmerDeskWindow inherits Window {
                     NavPill { label: "F10 (5/6/7)"; is-active: root.active-filter == "F10"; clicked => { root.active-filter = "F10"; root.filter-changed("F10"); } }
                     NavPill { label: "F30 (1/2/3/4)"; is-active: root.active-filter == "F30"; clicked => { root.active-filter = "F30"; root.filter-changed("F30"); } }
                     NavPill { label: "F15 (X3/X5/X6)"; is-active: root.active-filter == "F15"; clicked => { root.active-filter = "F15"; root.filter-changed("F15"); } }
-                    
-                    Text {
-                        text: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? "⚡ ENET/DoIP UDS" : "🔌 K+DCAN OBD";
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? #10b981 : #3b82f6;
-                        vertical-alignment: center;
-                    }
+                }
+
+                Text {
+                    text: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? "⚡ ENET/DoIP UDS" : "🔌 K+DCAN OBD";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: (root.active-filter == "F10" || root.active-filter == "F30" || root.active-filter == "F15") ? #10b981 : #3b82f6;
+                    vertical-alignment: center;
                 }
             }
+        }
+
+        // Scrollable Tab Content Area (Headers and Status Strip remain pinned!)
+        ScrollView {
+            min-width: 0px;
+            min-height: 0px;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 4px;
+                spacing: 14px;
 
             // TAB 0: HOME
             if root.active-tab == 0 : GridLayout {
@@ -396,13 +424,13 @@ export component BimmerDeskWindow inherits Window {
                         icon-title: "⚡ 3. ECU Software Updates (WinKFP Comfort)";
                         badge-text: "716 ECU Families";
                         badge-color: #f59e0b;
-                        description: "Enter any 7-digit ZB part number to automatically trace the official BMW .HIS update chain to the newest .0pa/.0da firmware with checksum check.";
+                        description: "Enter any 7-digit ZB part number to automatically trace the official BMW .HIS update chain to the newest .0PA/.0DA firmware with checksum check.";
                         button-label: "Open WinKFP Updates ➔";
                         action => { root.active-tab = 3; }
                     }
                     WorkshopCard {
                         icon-title: "🛠 4. Direct ECU Jobs & Factory Tools (Tool32)";
-                        badge-text: "2,805 .PRG Files";
+                        badge-text: "2,185+ .PRG Files";
                         badge-color: #a855f7;
                         description: "Browse 2,185+ EDIABAS SGBD files, disassemble hidden jobs in <5ms, execute 1-click factory routines, and inspect raw responses.";
                         button-label: "Open Tool32 Workbench ➔";
@@ -527,15 +555,15 @@ export component BimmerDeskWindow inherits Window {
                             }
                             Button {
                                 text: "Read Faults (FS_LESEN)";
-                                clicked => { root.job-selected("FS_LESEN"); root.execute-selected-job(); }
+                                clicked => { root.selected-job = "FS_LESEN (Read Diagnostic Trouble Codes)"; root.job-selected("FS_LESEN"); root.execute-selected-job(); }
                             }
                             Button {
                                 text: "Clear Faults (FS_LOESCHEN)";
-                                clicked => { root.job-selected("FS_LOESCHEN"); root.execute-selected-job(); }
+                                clicked => { root.selected-job = "FS_LOESCHEN (Clear Diagnostic Fault Memory)"; root.job-selected("FS_LOESCHEN"); root.execute-selected-job(); }
                             }
                             Button {
                                 text: "ECU Identification (IDENT)";
-                                clicked => { root.job-selected("IDENT"); root.execute-selected-job(); }
+                                clicked => { root.selected-job = "IDENT (ECU Serial, Part Number & Assembly)"; root.job-selected("IDENT"); root.execute-selected-job(); }
                             }
                         }
 
@@ -783,6 +811,7 @@ export component BimmerDeskWindow inherits Window {
                             border-radius: 8px;
                             border-width: 1px;
                             border-color: #1e293b;
+                            min-height: 180px;
                             HorizontalLayout {
                                 padding: 16px;
                                 Text {
@@ -796,31 +825,74 @@ export component BimmerDeskWindow inherits Window {
                         }
                     }
                 }
+
+                // Factory Tools Quick Launcher
+                Rectangle {
+                    background: #131926;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #283548;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        Text {
+                            text: "🚀 BMW Factory Tools Quick Launcher";
+                            font-size: 15px;
+                            font-weight: 700;
+                            color: #ffffff;
+                        }
+
+                        GridLayout {
+                            spacing: 10px;
+                            Row {
+                                Button { text: "🩺 INPA / INPA64 (Live)"; clicked => { root.launch-factory-tool("inpaload64"); } }
+                                Button { text: "🔑 NCS Expert (FSW/PSW)"; clicked => { root.launch-factory-tool("ncsexper"); } }
+                                Button { text: "⚡ WinKFP (Flashing)"; clicked => { root.launch-factory-tool("winkfpt"); } }
+                            }
+                            Row {
+                                Button { text: "🛠 Tool32 (SGBD)"; clicked => { root.launch-factory-tool("tool32"); } }
+                                Button { text: "🌐 ISTA / Rheingold"; clicked => { root.launch-factory-tool("istagui"); } }
+                                Button { text: "💻 Remote ENET Config"; clicked => { root.launch-factory-tool("remote_enet"); } }
+                            }
+                        }
+                    }
+                }
             }
 
-            // Bottom Status Strip
-            Rectangle {
-                background: #131926;
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: #283548;
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    alignment: space-between;
-                    Text {
-                        text: root.status-text;
-                        font-size: 11px;
-                        color: #94a3b8;
-                    }
-                    Text {
-                        text: "BimmerDesk 64 v2.0 • EDIABAS 64-Bit FFI Active";
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #3b82f6;
-                    }
+            // Flexible spacer to keep short tabs top-aligned
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+
+        // Bottom Status Strip (Pinned at window bottom)
+        Rectangle {
+            height: 34px;
+            background: #131926;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #283548;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                alignment: space-between;
+                Text {
+                    text: root.status-text;
+                    font-size: 11px;
+                    color: #94a3b8;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "BimmerDesk 64 v2.0 • EDIABAS 64-Bit FFI Active";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #3b82f6;
+                    vertical-alignment: center;
                 }
             }
         }

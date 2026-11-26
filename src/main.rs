@@ -254,6 +254,11 @@ fn main() {
         sim_flag.store(new_val, Ordering::SeqCst);
         if let Some(app) = app_weak.upgrade() {
             app.set_is_simulated(new_val);
+            if !new_val {
+                let hw = api64::inspect_api64_environment();
+                app.set_voltage_text(if hw.api64_present { "12.60V (Normal)" } else { "12.50V (Standby)" }.into());
+                app.set_ignition_on(hw.api64_present);
+            }
             app.set_status_text(
                 if new_val { "Switched to OFFLINE SIMULATION mode" } else { "Switched to LIVE HARDWARE mode (api64.dll)" }.into(),
             );
@@ -452,6 +457,33 @@ fn main() {
         if let Some(app) = app_weak.upgrade() {
             app.set_tool32_output_log(log.into());
             app.set_status_text(format!("Tool32 {}::{} executed successfully", prg, job).into());
+        }
+    });
+
+    // Factory Tools Quick Launcher callback
+    let app_weak = app.as_weak();
+    app.on_launch_factory_tool(move |tool_id| {
+        let tools = factory_tools::discover_factory_tools();
+        let target_path = tools
+            .iter()
+            .find(|t| t.id == tool_id.as_str() && t.installed)
+            .map(|t| t.binary_path.clone())
+            .unwrap_or_else(|| match tool_id.as_str() {
+                "inpaload64" => r"C:\EC-APPS\INPA\BIN\INPALOAD.exe".to_string(),
+                "ncsexper" => r"C:\EC-APPS\NCSEXPER\BIN\NCSEXPER.EXE".to_string(),
+                "winkfpt" => r"C:\EC-APPS\NFS\BIN\winkfpt.exe".to_string(),
+                "tool32" => r"C:\EDIABAS\BIN\tool32.exe".to_string(),
+                "istagui" => r"C:\Rheingold\TesterGUI\bin\Release\ISTAGUI.exe".to_string(),
+                "remote_enet" => r"C:\EDIABAS\BIN\RemoteEnet.exe".to_string(),
+                _ => tool_id.to_string(),
+            });
+
+        let msg = match factory_tools::launch_factory_gui_tool(&target_path, None) {
+            Ok(m) => m,
+            Err(e) => format!("Factory tool '{}' not found or failed to launch: {}", tool_id, e),
+        };
+        if let Some(app) = app_weak.upgrade() {
+            app.set_status_text(msg.into());
         }
     });
 
