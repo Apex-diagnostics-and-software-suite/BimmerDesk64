@@ -1,9 +1,9 @@
 [package]
 name = "bimmerdesk-64"
-version = "1.1.0"
+version = "2.1.0"
 edition = "2021"
 authors = ["BMW Apex Suite Team"]
-description = "BimmerDesk 64 v1.1.0 — Unified 64-Bit Workshop Desk for INPA/INPA64 (.IPO/.IPS), NCS Expert (FSW_PSW + CABD + FA_eng.txt), WinKFP (Comfort Mode ZB Finder), and Tool32 (.PRG/.GRP) powered by api64.dll"
+description = "BimmerDesk 64 v2.1 — Unified 64-Bit Workshop Desk for INPA/INPA64 (.IPO/.IPS), NCS Expert (FSW_PSW + CABD + FA_eng.txt), WinKFP (Comfort Mode ZB Finder), and Tool32 (.PRG/.GRP) powered by api64.dll"
 default-run = "BimmerDesk"
 
 [[bin]]
