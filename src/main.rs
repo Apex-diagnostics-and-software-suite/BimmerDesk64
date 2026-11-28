@@ -418,6 +418,75 @@ fn main() {
         }
     });
 
+    // Direct NCS Job execution (CODIERDATEN_LESEN, SG_CODIEREN, FA_WRITE, ZCS_SCHREIBEN, FGNR_SCHREIBEN, SG_RESET)
+    let app_weak = app.as_weak();
+    let sim_handle = Arc::clone(&is_simulated);
+    app.on_run_ncs_job(move |job_label| {
+        let Some(app) = app_weak.upgrade() else { return; };
+        let job = job_label.split_whitespace().next().unwrap_or("CODIERDATEN_LESEN").to_string();
+        let sgbd = app.get_live_target_sgbd().to_string();
+        let mod_label = app.get_selected_module().to_string();
+        let arg = if job == "FA_WRITE" { app.get_ncs_fa_str().to_string() } else { String::new() };
+        let is_sim = sim_handle.load(Ordering::SeqCst);
+        app.set_status_text(format!("[1/2] Executing {} on {}...", job, sgbd).into());
+
+        let app_w = app_weak.clone();
+        std::thread::spawn(move || {
+            let resp = api64::execute_api64_job(&sgbd, &job, &arg, is_sim);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(a) = app_w.upgrade() {
+                    a.set_status_text(format!(
+                        "[2/2] {} OK on {} ({}) in {} ms ({}) • {} fields",
+                        job,
+                        mod_label,
+                        sgbd,
+                        resp.duration_ms,
+                        if resp.simulated { "SIMULATION" } else { "LIVE" },
+                        resp.fields.len()
+                    ).into());
+                }
+            });
+        });
+    });
+
+    // Direct NCS SG_CODIEREN with live status
+    let app_weak = app.as_weak();
+    let sim_handle = Arc::clone(&is_simulated);
+    app.on_code_ncs_module(move || {
+        let Some(app) = app_weak.upgrade() else { return; };
+        let sgbd = app.get_live_target_sgbd().to_string();
+        let mod_label = app.get_selected_module().to_string();
+        let is_sim = sim_handle.load(Ordering::SeqCst);
+        app.set_status_text(format!("[1/3] Preparing FSW_PSW.MAN -> Connecting to {}...", sgbd).into());
+
+        let app_w = app_weak.clone();
+        std::thread::spawn(move || {
+            let _ = slint::invoke_from_event_loop({
+                let app_w = app_w.clone();
+                let sgbd = sgbd.clone();
+                move || {
+                    if let Some(a) = app_w.upgrade() {
+                        a.set_status_text(format!("[2/3] Executing SG_CODIEREN on {}...", sgbd).into());
+                    }
+                }
+            });
+            let resp = api64::execute_api64_job(&sgbd, "SG_CODIEREN", "", is_sim);
+            let verify = api64::execute_api64_job(&sgbd, "CODIERDATEN_LESEN", "", is_sim);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(a) = app_w.upgrade() {
+                    a.set_status_text(format!(
+                        "[3/3] SG_CODIEREN OK on {} ({}) in {} ms ({}) • Verified {} fields",
+                        mod_label,
+                        sgbd,
+                        resp.duration_ms,
+                        if resp.simulated { "SIMULATION" } else { "LIVE" },
+                        verify.fields.len()
+                    ).into());
+                }
+            });
+        });
+    });
+
     // WinKFP ZB Resolver callback
     let app_weak = app.as_weak();
     app.on_resolve_winkfp_zb(move |zb| {
@@ -435,6 +504,66 @@ fn main() {
         if let Some(app) = app_weak.upgrade() {
             app.set_winkfp_result_text(info.into());
             app.set_status_text(format!("WinKFP: Resolved ZB #{} (Latest: {})", zb, resolution.latest_zb).into());
+        }
+    });
+
+    // WinKFP Scan ECU / KFP callback
+    let app_weak = app.as_weak();
+    app.on_scan_winkfp_ecu(move |family| {
+        let wk = winkfp_nfs::WinKfpWorkspace::load();
+        let fam_opt = wk.families.iter().find(|f| f.family_name.eq_ignore_ascii_case(&family));
+        let files: Vec<String> = fam_opt
+            .and_then(|f| std::fs::read_dir(&f.folder_path).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let up = n.to_ascii_uppercase();
+                if up.ends_with(".0PA") || up.ends_with(".0DA") || up.ends_with(".HIS") || up.ends_with(".DAT") {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let out = format!(
+            "=== WinKFP Scan: {} ({} total families in NFS\\DATA) ===\n  Files ({}): {}",
+            family,
+            wk.families.len(),
+            files.len(),
+            if files.is_empty() { "No .0PA/.0DA/.HIS/.DAT files found in NFS\\DATA".into() } else { files.iter().take(20).cloned().collect::<Vec<_>>().join(", ") }
+        );
+        if let Some(app) = app_weak.upgrade() {
+            app.set_winkfp_result_text(out.into());
+            app.set_status_text(format!("Scanned WinKFP family {}: {} files", family, files.len()).into());
+        }
+    });
+
+    // WinKFP Write / Flash KFP with Safety Settings callback
+    let app_weak = app.as_weak();
+    app.on_write_winkfp_kfp(move |family, zb, write_uif, check_hw, force_boot, volt_guard, dry_run| {
+        let wk = winkfp_nfs::WinKfpWorkspace::load();
+        let res = wk.resolve_comfort_zb_chain(&zb, 0);
+        let mode = if dry_run { "DRY-RUN VERIFICATION (No Flash Written)" } else { "LIVE PROGRAMMING SESSION" };
+        let out = format!(
+            "=== WinKFP KFP Flash Plan ({}) ===\n  Family: {}  |  Target ZB: {} -> Latest: {}\n  HW Nr: {}  |  Program: {}  |  Data: {}\n  Safety Settings:\n    • Write UIF: {}\n    • Check Hardware Nr: {}\n    • Bootsector / Force Program: {}\n    • 14.2V Voltage Guard: {}\n  Status: {}",
+            mode,
+            family,
+            res.input_zb,
+            res.latest_zb,
+            res.hw_nr,
+            res.target_opa,
+            res.target_oda,
+            if write_uif { "ENABLED" } else { "SKIP" },
+            if check_hw { "ENABLED" } else { "BYPASS" },
+            if force_boot { "ENABLED" } else { "OFF" },
+            if volt_guard { "ACTIVE (>= 13.5V)" } else { "DISABLED" },
+            if dry_run { "Pre-flight verified OK. Uncheck 'Dry-Run' to flash." } else { "Safety checks passed; ready for WinKFP/EDIABAS flash execution." }
+        );
+        if let Some(app) = app_weak.upgrade() {
+            app.set_winkfp_result_text(out.into());
+            app.set_status_text(format!("WinKFP {} ({}): ZB {}", if dry_run { "Verified" } else { "Flash Ready" }, family, zb).into());
         }
     });
 

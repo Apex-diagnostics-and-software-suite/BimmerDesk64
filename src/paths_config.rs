@@ -17,6 +17,10 @@ pub struct BimmerDeskPaths {
     pub nfs_winkfp_dir: String,
     #[serde(default)]
     pub ista_dir: String,
+    #[serde(default)]
+    pub esys_dir: String,
+    #[serde(default)]
+    pub shared_db_dir: String,
     pub folders_confirmed: bool,
 }
 
@@ -79,6 +83,15 @@ impl BimmerDeskPaths {
             "",
         );
 
+        let esys_dir = first_existing_dir(
+            &[r"C:\EC-APPS\E-Sys", r"C:\E-Sys", r"D:\EC-APPS\E-Sys", r"D:\E-Sys"],
+            r"C:\EC-APPS\E-Sys",
+        );
+        let shared_db_dir = first_existing_dir(
+            &[r"C:\EC-APPS\BMW_Database", r"D:\BMW_Database", r"C:\EC-APPS"],
+            r"C:\EC-APPS",
+        );
+
         Self {
             install_dir: r"C:\EC-APPS\Utils\BimmerDesk64".to_string(),
             ediabas_dir,
@@ -87,8 +100,35 @@ impl BimmerDeskPaths {
             ncsexper_dir,
             nfs_winkfp_dir,
             ista_dir,
+            esys_dir,
+            shared_db_dir,
             folders_confirmed: false,
         }
+    }
+
+    /// Maps a single unified database root folder to all tools (EDIABAS, INPA, NCSEXPER, WinKFP, ISTA, E-Sys).
+    pub fn apply_shared_database_root(&mut self, root: &str) {
+        let base = Path::new(root.trim());
+        self.shared_db_dir = root.trim().to_string();
+        if !base.exists() {
+            return;
+        }
+        let pick = |candidates: &[&str], current: &str| -> String {
+            for rel in candidates {
+                let p = base.join(rel);
+                if p.exists() {
+                    return p.to_string_lossy().into_owned();
+                }
+            }
+            current.to_string()
+        };
+        self.ediabas_dir = pick(&["EDIABAS", "Ediabas"], &self.ediabas_dir);
+        self.inpa_dir = pick(&["INPA"], &self.inpa_dir);
+        self.inpa64_dir = pick(&["INPA64"], &self.inpa64_dir);
+        self.ncsexper_dir = pick(&["NCSEXPER", "NCS", "SP-DATEN"], &self.ncsexper_dir);
+        self.nfs_winkfp_dir = pick(&["NFS", "WinKFP"], &self.nfs_winkfp_dir);
+        self.ista_dir = pick(&["ISTA", "Rheingold", "ISPI\\TRIC\\ISTA"], &self.ista_dir);
+        self.esys_dir = pick(&["E-Sys", "ESys", "PSdZData"], &self.esys_dir);
     }
 
     /// Loads `bimmerdesk_paths.json` from the executable directory, current working directory,
@@ -177,8 +217,8 @@ impl BimmerDeskPaths {
         p.exists() && (p.join("Ecu").exists() || p.join("TesterGUI").exists())
     }
 
-    /// Validates all 6 BMW factory & ISTA diagnostic folders and returns detailed diagnostic statuses.
-    pub fn inspect_all_folders(&self) -> [FolderCheckStatus; 6] {
+    /// Validates all 7 BMW factory, ISTA & E-Sys folders and returns detailed diagnostic statuses.
+    pub fn inspect_all_folders(&self) -> [FolderCheckStatus; 7] {
         [
             check_folder(
                 "1. EDIABAS 64-Bit Runtime",
@@ -215,6 +255,12 @@ impl BimmerDeskPaths {
                 r"Optional: Ecu\*.PRG, EcuFunctions & TesterGUI",
                 &self.ista_dir,
                 &[r"Ecu", r"TesterGUI"],
+            ),
+            check_folder(
+                "7. E-Sys (F/G-Series & PSdZData)",
+                r"Optional: E-Sys.exe, PSdZData or data_swi",
+                &self.esys_dir,
+                &[r"PSdZData", r"lib"],
             ),
         ]
     }
@@ -299,7 +345,7 @@ mod tests {
     fn test_auto_detect_and_inspect_folders() {
         let paths = BimmerDeskPaths::auto_detect();
         let statuses = paths.inspect_all_folders();
-        assert_eq!(statuses.len(), 6);
+        assert_eq!(statuses.len(), 7);
         assert!(!paths.ediabas_dir.is_empty());
     }
 }

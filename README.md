@@ -1,6 +1,12 @@
 # BimmerDesk 64 v2.1 — Professional BMW Workshop Desk
 
-**Standalone 64-bit native BMW workshop desk (Slint Retained-Mode GUI) powered by `C:\EDIABAS\BIN\api64.dll` — engineered as a fast, modern replacement for INPA, NCS Expert, WinKFP, and Tool32 across E36 through F-series.**
+> **CipherBlaze — Vibecode & Heavy Thinking Project** — Standalone 64-bit native BMW workshop desk (Slint Retained-Mode GUI) powered by `C:\EDIABAS\BIN\api64.dll` — engineered as a fast, modern replacement for INPA, NCS Expert, WinKFP, and Tool32 across E36 through F-series.
+
+☕ **Support on Ko-fi:** [https://ko-fi.com/F0T028FQJQ](https://ko-fi.com/F0T028FQJQ)
+
+> [!IMPORTANT]
+> **No BMW Factory Software Included:** `BimmerDesk-Setup.exe` does **not** include BMW's proprietary programs or databases (`EDIABAS`, `INPA`, `NCS Expert`, `WinKFP`, `Tool32`, `ISTA`). You must source them yourself.
+> **💡 Tip:** The newest `EDIABAS` files are typically included inside **ISTA-D** packages online.
 
 ---
 

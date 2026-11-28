@@ -1,5 +1,5 @@
 // BMW Bavarian Apex Studio & BimmerDesk Unified v3.0 — Slint UI Definition
-import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
+import { Button, VerticalBox, HorizontalBox, ScrollView, LineEdit, ComboBox, CheckBox, Palette } from "std-widgets.slint";
 
 component NavPill inherits Rectangle {
     in property <string> label;
@@ -155,6 +155,7 @@ export component BimmerDeskWindow inherits Window {
     min-width: 1100px;
     min-height: 700px;
     background: #0b0f19;
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     in-out property <int> active-tab: 0; // 0: Home, 1: Gauges & INPA, 2: NCS Coding, 3: WinKFP, 4: Tool32 & Factory Tools
     in-out property <string> active-filter: "E39";
@@ -217,6 +218,29 @@ export component BimmerDeskWindow inherits Window {
     in-out property <string> tool32-prg-name: "MS430DS0.PRG";
     in-out property <string> tool32-job-name: "FS_LESEN";
     in-out property <string> tool32-job-arg: "";
+
+    // Direct Tool Dropdowns (NCS, WinKFP, Tool32)
+    in-out property <[string]> ncs-jobs: [
+        "CODIERDATEN_LESEN (Read ECU Coding)",
+        "SG_CODIEREN (Code Module / Write .MAN)",
+        "FA_WRITE (Write Vehicle Order VO/FA)",
+        "ZCS_SCHREIBEN (Write Legacy ZCS)",
+        "FGNR_SCHREIBEN (Write VIN)",
+        "SG_RESET (Reset ECU)"
+    ];
+    in-out property <string> selected-ncs-job: "CODIERDATEN_LESEN (Read ECU Coding)";
+    in-out property <[string]> ncs-daten-list: ["IHKA.C03", "KMB.C05", "LCM.C16", "GM3.C04", "EWS3.C01", "DSC57.C02"];
+    in-out property <string> selected-ncs-daten: "IHKA.C03";
+    in-out property <[string]> winkfp-family-list: ["MS43", "MS45", "MSV80", "ME9", "EHC", "GS19D", "DSC"];
+    in-out property <string> selected-winkfp-family: "MS43";
+    in-out property <[string]> winkfp-zb-presets: ["7545678", "7561528", "7578912", "7809123", "8617492"];
+    in-out property <bool> wk-write-uif: true;
+    in-out property <bool> wk-check-hw: true;
+    in-out property <bool> wk-force-bootsector: false;
+    in-out property <bool> wk-voltage-guard: true;
+    in-out property <bool> wk-dry-run: true;
+    in-out property <[string]> tool32-prg-list: ["MS430DS0.PRG", "GS8602.PRG", "DSC57.PRG", "KOMBI39.PRG", "IHKA39.PRG", "LCM_III.PRG", "EWS3.PRG", "MRS4.PRG", "PDC.PRG"];
+    in-out property <[string]> tool32-job-presets: ["IDENT", "FS_LESEN", "FS_LOESCHEN", "IS_LESEN", "STATUS_MESSWERTBLOCK_LESEN", "STEUERN_ROUTINE", "CODIERUNG_LESEN"];
     in-out property <string> tool32-output-log: "Ready to execute low-level EDIABAS SGBD functions.";
 
     callback filter-changed(string);
@@ -226,9 +250,13 @@ export component BimmerDeskWindow inherits Window {
     callback job-selected(string);
     callback toggle-ncs-parameter();
     callback save-fsw-man();
+    callback code-ncs-module();
+    callback run-ncs-job(string);
     callback decode-fa(string);
     callback filter-ncs-params(string);
     callback resolve-winkfp-zb(string);
+    callback scan-winkfp-ecu(string);
+    callback write-winkfp-kfp(string, string, bool, bool, bool, bool, bool);
     callback execute-tool32-job(string, string, string);
     callback launch-factory-tool(string);
     callback toggle-simulation();
@@ -620,6 +648,30 @@ export component BimmerDeskWindow inherits Window {
 
                         HorizontalLayout {
                             spacing: 10px;
+                            Text { text: "Module:"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.module-list;
+                                current-value <=> root.selected-module;
+                                width: 220px;
+                                selected => { root.module-selected(root.selected-module); }
+                            }
+                            Text { text: "DATEN (.Cxx):"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ncs-daten-list;
+                                current-value <=> root.selected-ncs-daten;
+                                width: 130px;
+                            }
+                            Text { text: "NCS Job:"; font-size: 12px; color: #38bdf8; font-weight: 700; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.ncs-jobs;
+                                current-value <=> root.selected-ncs-job;
+                                width: 230px;
+                            }
+                            Button { text: "▶ Run NCS Job"; primary: true; clicked => { root.run-ncs-job(root.selected-ncs-job); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
                             LineEdit {
                                 text <=> root.ncs-fa-str;
                                 edited => { root.decode-fa(root.ncs-fa-str); }
@@ -646,8 +698,12 @@ export component BimmerDeskWindow inherits Window {
                             }
                             Button {
                                 text: "Save to FSW_PSW.MAN";
-                                primary: true;
                                 clicked => { root.save-fsw-man(); }
+                            }
+                            Button {
+                                text: "⚡ Code Module (SG_CODIEREN)";
+                                primary: true;
+                                clicked => { root.code-ncs-module(); }
                             }
                         }
                     }
@@ -731,16 +787,46 @@ export component BimmerDeskWindow inherits Window {
                         }
 
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: 10px;
+                            Text { text: "ECU Family:"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.winkfp-family-list;
+                                current-value <=> root.selected-winkfp-family;
+                                width: 130px;
+                            }
+                            Text { text: "ZB Preset:"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.winkfp-zb-presets;
+                                width: 130px;
+                                selected(z) => { root.winkfp-input-zb = z; root.resolve-winkfp-zb(z); }
+                            }
                             LineEdit {
                                 placeholder-text: "Enter 7-digit ZB number (e.g. 7545678)...";
                                 text <=> root.winkfp-input-zb;
                             }
                             Button {
                                 text: "Trace .HIS Update Chain";
-                                primary: true;
                                 clicked => { root.resolve-winkfp-zb(root.winkfp-input-zb); }
                             }
+                            Button {
+                                text: "🔍 Scan ECU / KFP";
+                                clicked => { root.scan-winkfp-ecu(root.selected-winkfp-family); }
+                            }
+                            Button {
+                                text: "⚡ Write / Flash KFP";
+                                primary: true;
+                                clicked => { root.write-winkfp-kfp(root.selected-winkfp-family, root.winkfp-input-zb, root.wk-write-uif, root.wk-check-hw, root.wk-force-bootsector, root.wk-voltage-guard, root.wk-dry-run); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text { text: "Safety Settings:"; font-size: 12px; color: #38bdf8; font-weight: 700; vertical-alignment: center; }
+                            CheckBox { text: "Write UIF"; checked <=> root.wk-write-uif; }
+                            CheckBox { text: "Check HW Nr"; checked <=> root.wk-check-hw; }
+                            CheckBox { text: "Bootsector Mode"; checked <=> root.wk-force-bootsector; }
+                            CheckBox { text: "14.2V Voltage Guard"; checked <=> root.wk-voltage-guard; }
+                            CheckBox { text: "Dry-Run (Verify Only)"; checked <=> root.wk-dry-run; }
                         }
 
                         Rectangle {
@@ -781,6 +867,22 @@ export component BimmerDeskWindow inherits Window {
                             font-size: 16px;
                             font-weight: 700;
                             color: #ffffff;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "SGBD Preset:"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.tool32-prg-list;
+                                current-value <=> root.tool32-prg-name;
+                                width: 170px;
+                            }
+                            Text { text: "Job Preset:"; font-size: 12px; color: #94a3b8; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.tool32-job-presets;
+                                current-value <=> root.tool32-job-name;
+                                width: 220px;
+                            }
                         }
 
                         HorizontalLayout {
@@ -915,19 +1017,23 @@ export component BimmerDeskInstallerWindow inherits Window {
     preferred-width: 820px;
     preferred-height: 760px;
     background: #0b0f19;
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     in-out property <string> install-dir: "C:\\EC-APPS\\Utils\\BimmerDesk64";
-    in-out property <string> verified-badge: "0 / 6 Verified";
+    in-out property <string> shared-db-dir: "C:\\EC-APPS";
+    in-out property <string> verified-badge: "0 / 7 Verified";
     in-out property <bool> all-verified: false;
     in-out property <[FolderCheckRow]> folder-rows: [];
     in-out property <bool> folders-confirmed: false;
     in-out property <bool> create-desktop-shortcut: true;
     in-out property <bool> create-start-menu-shortcut: true;
     in-out property <bool> install-completed: false;
-    in-out property <string> status-log-text: "Welcome to BimmerDesk 64 Setup Wizard.\nPlease review the auto-detected BMW folders below, browse to adjust any path if needed, and check the confirmation box to install.";
+    in-out property <string> status-log-text: "Welcome to BimmerDesk 64 Setup Wizard.\nPlease review the auto-detected BMW folders below, or choose a Unified Database Folder to map all tools including E-Sys & ISTA.";
 
     callback auto-detect-folders();
     callback browse-install-dir();
+    callback browse-shared-db-dir();
+    callback apply-shared-db-dir(string);
     callback browse-folder-row(int);
     callback folder-path-edited(int, string);
     callback perform-install();
@@ -1005,6 +1111,31 @@ export component BimmerDeskInstallerWindow inherits Window {
                         Button {
                             text: "📂 Browse...";
                             clicked => { root.browse-install-dir(); }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: #1e293b; }
+
+                    Text {
+                        text: "🗄️ Unified Database Folder (All Programs, E-Sys & ISTA)";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #38bdf8;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        LineEdit {
+                            placeholder-text: "Shared root folder (e.g. D:\\BMW_Database or C:\\EC-APPS)...";
+                            text <=> root.shared-db-dir;
+                        }
+                        Button {
+                            text: "📂 Browse...";
+                            clicked => { root.browse-shared-db-dir(); }
+                        }
+                        Button {
+                            text: "⚡ Apply to All";
+                            primary: true;
+                            clicked => { root.apply-shared-db-dir(root.shared-db-dir); }
                         }
                     }
                 }

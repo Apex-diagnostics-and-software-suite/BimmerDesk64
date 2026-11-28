@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 slint::include_modules!();
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static EMBEDDED_BIMMERDESK_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BimmerDesk.exe"));
 
 fn browse_folder(title: &str, current: &str) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_title(title);
@@ -35,10 +36,25 @@ fn browse_folder(title: &str, current: &str) -> Option<String> {
     dlg.pick_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
-fn create_windows_shortcut(lnk_expr: &str, target_exe: &str, work_dir: &str) -> bool {
-    let ps_cmd = format!(
-        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut(\"{lnk_expr}\"); $s.TargetPath = \"{target_exe}\"; $s.WorkingDirectory = \"{work_dir}\"; $s.Description = \"BimmerDesk 64 — BMW INPA, NCS Expert, WinKFP & Tool32 Studio\"; $s.Save()"
-    );
+fn create_windows_shortcuts_batch(
+    shortcuts: &[(String, String, String)],
+    mkdir_dir: Option<&str>,
+) -> bool {
+    if shortcuts.is_empty() {
+        return true;
+    }
+    let mut ps_cmd = String::new();
+    if let Some(dir) = mkdir_dir {
+        ps_cmd.push_str(&format!(
+            "New-Item -ItemType Directory -Force -Path \"{dir}\" | Out-Null; "
+        ));
+    }
+    ps_cmd.push_str("$ws = New-Object -ComObject WScript.Shell; ");
+    for (lnk_expr, target_exe, work_dir) in shortcuts {
+        ps_cmd.push_str(&format!(
+            "$s = $ws.CreateShortcut(\"{lnk_expr}\"); $s.TargetPath = \"{target_exe}\"; $s.WorkingDirectory = \"{work_dir}\"; $s.Description = \"BimmerDesk 64 — BMW INPA, NCS Expert, WinKFP & Tool32 Studio\"; $s.Save(); "
+        ));
+    }
     Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_cmd])
         .creation_flags(CREATE_NO_WINDOW)
@@ -49,6 +65,7 @@ fn create_windows_shortcut(lnk_expr: &str, target_exe: &str, work_dir: &str) -> 
 
 fn sync_folder_rows_to_ui(win: &BimmerDeskInstallerWindow, paths: &BimmerDeskPaths) {
     win.set_install_dir(paths.install_dir.clone().into());
+    win.set_shared_db_dir(paths.shared_db_dir.clone().into());
     let checks = paths.inspect_all_folders();
     let valid_count = checks.iter().filter(|c| c.valid_contents).count();
     win.set_verified_badge(format!("{valid_count} / {} Verified", checks.len()).into());
@@ -85,7 +102,8 @@ fn update_path_by_index(paths: &mut BimmerDeskPaths, idx: i32, new_val: String) 
         2 => paths.inpa64_dir = new_val,
         3 => paths.ncsexper_dir = new_val,
         4 => paths.nfs_winkfp_dir = new_val,
-        _ => paths.ista_dir = new_val,
+        5 => paths.ista_dir = new_val,
+        _ => paths.esys_dir = new_val,
     }
 }
 
@@ -147,6 +165,21 @@ fn perform_installation(
         }
     }
 
+    if !copied_bin && EMBEDDED_BIMMERDESK_EXE.len() > 100_000 {
+        use std::io::Write;
+        if let Ok(f) = std::fs::File::create(&dest_exe) {
+            let mut w = std::io::BufWriter::with_capacity(64 * 1024, f);
+            if w.write_all(EMBEDDED_BIMMERDESK_EXE).and_then(|_| w.flush()).is_ok() {
+                copied_bin = true;
+                status_log.push(format!(
+                    "✔ Extracted embedded 64-bit BimmerDesk.exe ({:.2} MB) to {}",
+                    EMBEDDED_BIMMERDESK_EXE.len() as f64 / 1024.0 / 1024.0,
+                    dest_exe.display()
+                ));
+            }
+        }
+    }
+
     if !copied_bin {
         if let Ok(cur_exe) = std::env::current_exe() {
             let _ = std::fs::copy(&cur_exe, &dest_exe);
@@ -167,31 +200,32 @@ fn perform_installation(
     status_log.push("✔ Created launch_bimmerdesk.bat and uninstall_bimmerdesk.bat".into());
 
     let dest_exe_str = dest_exe.to_string_lossy().into_owned();
-    if create_desktop_shortcut
-        && create_windows_shortcut(
-            "$env:USERPROFILE\\Desktop\\BimmerDesk 64.lnk",
-            &dest_exe_str,
-            &paths.install_dir,
+    let mut shortcuts = Vec::new();
+    if create_desktop_shortcut {
+        shortcuts.push((
+            "$env:USERPROFILE\\Desktop\\BimmerDesk 64.lnk".to_string(),
+            dest_exe_str.clone(),
+            paths.install_dir.clone(),
+        ));
+    }
+    let start_dir = r"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\BimmerDesk 64";
+    if create_start_menu_shortcut {
+        shortcuts.push((
+            format!(r"{start_dir}\BimmerDesk 64.lnk"),
+            dest_exe_str.clone(),
+            paths.install_dir.clone(),
+        ));
+    }
+    if !shortcuts.is_empty()
+        && create_windows_shortcuts_batch(
+            &shortcuts,
+            if create_start_menu_shortcut { Some(start_dir) } else { None },
         )
     {
-        status_log.push("✔ Created Desktop shortcut: BimmerDesk 64.lnk".into());
-    }
-
-    if create_start_menu_shortcut {
-        let start_dir = r"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\BimmerDesk 64";
-        let _ = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!("New-Item -ItemType Directory -Force -Path \"{start_dir}\" | Out-Null"),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-        if create_windows_shortcut(
-            &format!(r"{start_dir}\BimmerDesk 64.lnk"),
-            &dest_exe_str,
-            &paths.install_dir,
-        ) {
+        if create_desktop_shortcut {
+            status_log.push("✔ Created Desktop shortcut: BimmerDesk 64.lnk".into());
+        }
+        if create_start_menu_shortcut {
             status_log.push("✔ Created Start Menu shortcut: BimmerDesk 64".into());
         }
     }
@@ -242,6 +276,33 @@ fn main() {
                     p.install_dir = picked.clone();
                 }
                 win.set_install_dir(picked.into());
+            }
+        }
+    });
+
+    // Browse & apply unified shared database folder callback
+    let paths_db = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_browse_shared_db_dir(move || {
+        if let Some(win) = win_weak.upgrade() {
+            let cur = win.get_shared_db_dir().to_string();
+            if let Some(picked) = browse_folder("Select Unified BMW Database Folder (All Apps, E-Sys & ISTA)", &cur) {
+                if let Ok(mut p) = paths_db.lock() {
+                    p.apply_shared_database_root(&picked);
+                    sync_folder_rows_to_ui(&win, &p);
+                }
+            }
+        }
+    });
+
+    let paths_apply = Arc::clone(&paths);
+    let win_weak = win.as_weak();
+    win.on_apply_shared_db_dir(move |root_dir| {
+        if let Ok(mut p) = paths_apply.lock() {
+            p.apply_shared_database_root(&root_dir);
+            if let Some(win) = win_weak.upgrade() {
+                sync_folder_rows_to_ui(&win, &p);
+                win.set_status_log_text(format!("Applied unified database folder '{}' across EDIABAS, INPA, NCSEXPER, WinKFP, ISTA & E-Sys.", root_dir).into());
             }
         }
     });
